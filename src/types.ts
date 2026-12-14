@@ -33,6 +33,7 @@ export interface ModelResult {
   audioUrl?: string;
   audioBlobSize?: number;
   audioMimeType?: string;
+  webSearchMode?: string;
 }
 
 export interface HistoryEntry {
@@ -52,5 +53,6 @@ export interface HistoryEntry {
   timeoutSeconds: number;
   enableSystemPrompt: boolean;
   systemPromptMode: 'specific' | 'all';
+  webSearchMode?: string;
 }
 

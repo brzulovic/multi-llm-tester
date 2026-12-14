@@ -43,7 +43,7 @@ describe("LLM Multi-Tester App", () => {
 
   it("toggles parallel mode", () => {
     render(<App />);
-    const parallelCheckbox = screen.getByRole("checkbox") as HTMLInputElement;
+    const parallelCheckbox = screen.getByTestId("parallel-mode-checkbox") as HTMLInputElement;
     expect(parallelCheckbox.checked).toBe(false);
     
     fireEvent.click(parallelCheckbox);
@@ -52,7 +52,7 @@ describe("LLM Multi-Tester App", () => {
 
   it("shows parallel count input when parallel mode is active", () => {
     render(<App />);
-    const parallelCheckbox = screen.getByRole("checkbox");
+    const parallelCheckbox = screen.getByTestId("parallel-mode-checkbox");
     
     // Initially not visible (or not in DOM)
     expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();

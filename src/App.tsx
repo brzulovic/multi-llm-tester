@@ -383,6 +383,7 @@ export default function App() {
   const [systemPromptTargetModels, setSystemPromptTargetModels] = useState<string[]>([]);
   const [showSystemPromptField, setShowSystemPromptField] = useState<boolean>(false);
   const [isSystemPromptModalOpen, setIsSystemPromptModalOpen] = useState<boolean>(false);
+  const [webSearchMode, setWebSearchMode] = useState<'off' | 'grounding' | 'duckduckgo' | 'tavily'>('off');
 
   const configuredModels = React.useMemo(() => {
     return modelList
@@ -437,6 +438,11 @@ export default function App() {
       if (streamResponse) {
         bodyPayload.stream = true;
       }
+      if (webSearchMode !== 'off') {
+        bodyPayload.web_search = true;
+        bodyPayload.search_provider = webSearchMode;
+        bodyPayload.grounding = true;
+      }
     }
 
     const headersList: string[] = ['Content-Type: application/json'];
@@ -450,7 +456,7 @@ export default function App() {
     const headersCurl = headersList.map(h => `  -H "${h.replace(/"/g, '\\"')}"`).join(" \\\n");
 
     return `curl -X POST "${endpoint}" \\\n${headersCurl} \\\n  -d '${JSON.stringify(bodyPayload)}'`;
-  }, [endpoint, customHeaders, configuredModels, prompt, targetMessages, streamResponse]);
+  }, [endpoint, customHeaders, configuredModels, prompt, targetMessages, streamResponse, webSearchMode]);
 
   const copyTargetMessages = () => {
     navigator.clipboard?.writeText(curlMessageContent);
@@ -934,6 +940,7 @@ export default function App() {
     setTimeoutSeconds(entry.timeoutSeconds ?? 300);
     setEnableSystemPrompt(entry.enableSystemPrompt ?? false);
     setSystemPromptMode(entry.systemPromptMode ?? 'specific');
+    setWebSearchMode((entry.webSearchMode as any) ?? 'off');
 
     setResults(entry.results);
     goToSection("prompt");
@@ -968,6 +975,7 @@ export default function App() {
         output: "",
         hasSystemPrompt: willInject,
         systemPrompt: willInject ? customSystemPrompt : undefined,
+        webSearchMode: webSearchMode !== 'off' ? webSearchMode : undefined,
       };
     });
 
@@ -1008,6 +1016,7 @@ export default function App() {
         timeoutSeconds,
         enableSystemPrompt,
         systemPromptMode,
+        webSearchMode: webSearchMode !== 'off' ? webSearchMode : undefined,
       };
       
       setHistory(prev => {
@@ -1185,6 +1194,7 @@ export default function App() {
       enableSystemPrompt,
       systemPromptMode,
       systemPromptTargetModels,
+      webSearchMode,
       results: results.filter(r => r.status === 'success'),
     };
     try {
@@ -1256,6 +1266,11 @@ export default function App() {
         bodyPayload.stream = streamResponse;
         bodyPayload.timeout = timeoutSeconds;
         bodyPayload.request_timeout = timeoutSeconds;
+        if (webSearchMode !== 'off') {
+          bodyPayload.web_search = true;
+          bodyPayload.search_provider = webSearchMode;
+          bodyPayload.grounding = true;
+        }
       }
 
       if (streamResponse && !endpoint.includes('/embeddings') && !endpoint.includes('/v1/audio/speech')) {
@@ -2576,6 +2591,7 @@ export default function App() {
                           type="checkbox" 
                           checked={isParallel}
                           onChange={(e) => setIsParallel(e.target.checked)}
+                          data-testid="parallel-mode-checkbox"
                           className="w-5 h-5 rounded-md border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                         />
                         {isParallel && (
@@ -2741,11 +2757,38 @@ export default function App() {
                   transition={{ duration: 0.2 }}
                   className="px-4 pb-4 border-t border-gray-50 dark:border-gray-800/60 pt-3 sm:px-5 sm:pb-4"
                 >
-                  {/* Common LLM Testing Prompts selectbox */}
-                  <div className="flex items-center justify-end gap-1.5 mb-1.5">
-                    <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
-                    <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Presets:</span>
-                    <select 
+                  {/* Web Search & Presets Toolbar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2 bg-gray-50 dark:bg-[#0b0f17] px-2.5 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700">
+                      <Globe className={`w-3.5 h-3.5 ${webSearchMode !== 'off' ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'}`} />
+                      <label className="text-[11px] font-bold text-gray-700 dark:text-gray-300 cursor-pointer flex items-center gap-1.5 select-none">
+                        <input
+                          type="checkbox"
+                          checked={webSearchMode !== 'off'}
+                          onChange={(e) => setWebSearchMode(e.target.checked ? 'grounding' : 'off')}
+                          className="w-3.5 h-3.5 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          data-testid="web-search-checkbox"
+                        />
+                        <span>Web Search</span>
+                      </label>
+                      <select
+                        value={webSearchMode}
+                        onChange={(e) => setWebSearchMode(e.target.value as any)}
+                        data-testid="web-search-select"
+                        className="text-[11px] font-medium h-6 py-0 px-1 bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 rounded-md outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                        title="Select search grounding provider"
+                      >
+                        <option value="off">Off</option>
+                        <option value="grounding">Grounding (Google)</option>
+                        <option value="duckduckgo">DuckDuckGo</option>
+                        <option value="tavily">Tavily AI</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
+                      <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Presets:</span>
+                      <select 
                       value={selectedPresetId}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -2783,6 +2826,7 @@ export default function App() {
                       </optgroup>
                     </select>
                   </div>
+                </div>
 
                   <textarea 
                     value={prompt}
@@ -3471,6 +3515,15 @@ export default function App() {
                             <div>
                               <div className="flex items-center gap-2">
                                 <h3 className="font-bold text-sm font-mono text-gray-900 dark:text-white">{result.modelName}</h3>
+                                {result.webSearchMode && result.webSearchMode !== 'off' && (
+                                  <span 
+                                    className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-700 font-mono shadow-2xs"
+                                    title={`Web Search Enabled: ${result.webSearchMode}`}
+                                    data-testid={`web-search-badge-${result.modelName}`}
+                                  >
+                                    <Globe className="w-2.5 h-2.5 text-sky-600 dark:text-sky-400" /> Web Search ({result.webSearchMode})
+                                  </span>
+                                )}
                                 {result.hasSystemPrompt && (
                                   <span 
                                     className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950/70 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-700 font-mono shadow-2xs"
