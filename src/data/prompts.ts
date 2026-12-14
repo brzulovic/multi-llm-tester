@@ -4,6 +4,7 @@ export interface PromptPreset {
   subtitle: string;
   prompt: string;
   category?: string;
+  recommendedWebSearch?: 'grounding' | 'duckduckgo' | 'tavily';
 }
 
 export const NERDY_KINGS_PROMPTS: PromptPreset[] = [
@@ -264,7 +265,51 @@ export const HTMLGAMES_TEST_PROMPTS: PromptPreset[] = [
 
 
 
+export const INTERNET_TEST_PROMPTS: PromptPreset[] = [
+  {
+    id: "internet-ai-releases",
+    title: "Latest AI & LLM Releases",
+    subtitle: "Recent model launches, benchmarks & pricing with sources",
+    category: "Internet & Web Search",
+    recommendedWebSearch: "grounding",
+    prompt: "Search the web for the most notable AI and LLM model releases, major API updates, and open-weight model drops from the last 30 days. Provide a structured briefing with release dates, key capabilities, context window / pricing highlights, and direct source links."
+  },
+  {
+    id: "internet-framework-changelog",
+    title: "Frontend Stack Release Check",
+    subtitle: "Latest stable versions & breaking changes (React, Vite, Tailwind)",
+    category: "Internet & Web Search",
+    recommendedWebSearch: "grounding",
+    prompt: "Look up the current latest stable versions and recent release notes for React, Vite, TypeScript, and Tailwind CSS. Summarize any important new features, deprecations, security patches, or breaking changes developers should know before upgrading, citing official release links."
+  },
+  {
+    id: "internet-llm-api-pricing",
+    title: "Live LLM API Pricing Comparison",
+    subtitle: "Compare current per-million token costs & free tiers",
+    category: "Internet & Web Search",
+    recommendedWebSearch: "grounding",
+    prompt: "Find the current official API pricing (input/output per 1M tokens, context limits, and free-tier availability) for flagship and fast-tier models from OpenAI, Anthropic, and Google Gemini. Present a clear markdown comparison table and cite each provider's official pricing page."
+  },
+  {
+    id: "internet-fact-check",
+    title: "Deep Fact-Check & Citation Audit",
+    subtitle: "Verify recent tech news & separate rumor from confirmed facts",
+    category: "Internet & Web Search",
+    recommendedWebSearch: "grounding",
+    prompt: "Search multiple reliable primary sources to summarize the current verified status of major recent AI regulatory actions (EU AI Act implementation timelines and US federal/state AI rules). Clearly separate confirmed official milestones from unconfirmed proposals and include source URLs."
+  },
+  {
+    id: "internet-opensource-radar",
+    title: "Trending Open-Source Dev Tools",
+    subtitle: "Discover fast-growing GitHub repos for AI & dev workflows",
+    category: "Internet & Web Search",
+    recommendedWebSearch: "grounding",
+    prompt: "Search for 5 fast-growing or trending open-source developer tools and AI agent frameworks on GitHub right now. For each project, list its repository URL, license, primary language/stack, core problem solved, and ideal use case."
+  }
+];
+
 export const COMMON_TEST_PROMPTS: PromptPreset[] = [
+  ...INTERNET_TEST_PROMPTS,
   ...NERDY_KINGS_PROMPTS,
   ...HTMLGAMES_TEST_PROMPTS, 
   ...CLASSIC_TEST_PROMPTS

@@ -106,4 +106,77 @@ describe('Supabase Integration Module', () => {
     expect(client).toBeDefined();
     expect(client).not.toBeNull();
   });
+
+  it('rejects placeholder or malformed Supabase URLs and keys', () => {
+    setSupabaseConfig({
+      url: 'https://your-project-ref.supabase.co',
+      anonKey: 'test-anon-key-12345'
+    });
+    expect(isSupabaseConfigured()).toBe(false);
+    expect(getSupabaseClient()).toBeNull();
+
+    setSupabaseConfig({
+      url: 'https://test-project.supabase.co',
+      anonKey: 'your-anon-public-api-key'
+    });
+    expect(isSupabaseConfigured()).toBe(false);
+
+    setSupabaseConfig({
+      url: 'not-a-valid-url',
+      anonKey: 'test-anon-key-12345'
+    });
+    expect(isSupabaseConfigured()).toBe(false);
+  });
+
+  it('handles Failed to fetch errors gracefully without throwing or calling console.error', async () => {
+    setSupabaseConfig({
+      url: 'https://unreachable-project.supabase.co',
+      anonKey: 'test-anon-key-12345'
+    });
+
+    const originalFetch = globalThis.fetch;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch')) as typeof fetch;
+
+    try {
+      const sampleEntry: HistoryEntry = {
+        id: 'test-run-network-err',
+        timestamp: Date.now(),
+        prompt: 'Test prompt',
+        endpoint: 'http://localhost:4100/v1/chat/completions',
+        results: [
+          {
+            id: 'res-net-1',
+            modelName: 'model-a',
+            status: 'success',
+            output: 'Response A',
+            metrics: {
+              durationMs: 120,
+              promptTokens: 5,
+              completionTokens: 10,
+              totalTokens: 15,
+              tokensPerSecond: 80,
+              ttfbMs: 30
+            }
+          }
+        ],
+        isParallel: false,
+        parallelCount: 1,
+        streamResponse: false,
+        timeoutSeconds: 30,
+        enableSystemPrompt: false,
+        systemPromptMode: 'specific'
+      };
+
+      const result = await insertBenchmarkRunToSupabase(sampleEntry);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('Network error reaching Supabase');
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
 });

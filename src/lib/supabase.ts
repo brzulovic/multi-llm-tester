@@ -98,12 +98,45 @@ export function setSupabaseConfig(config: Partial<SupabaseConfig>): void {
   }
 }
 
+function isValidSupabaseUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  if (
+    rawUrl.includes('your-project-ref.supabase.co') ||
+    rawUrl.includes('xyzcompany.supabase.co')
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function formatSupabaseNetworkError(message: string | undefined, url: string): string {
+  const msg = message || 'Unknown Supabase error';
+  if (msg.toLowerCase().includes('failed to fetch') || msg.toLowerCase().includes('networkerror')) {
+    const isMixedContent =
+      typeof window !== 'undefined' &&
+      window.location?.protocol === 'https:' &&
+      url.startsWith('http://');
+    if (isMixedContent) {
+      return `Blocked mixed-content request to "${url}". Use an HTTPS Supabase URL when running on HTTPS.`;
+    }
+    return `Network error reaching Supabase at "${url}" (Failed to fetch). Check your Supabase URL, project status, or CORS/network access.`;
+  }
+  return msg;
+}
+
 /**
  * Checks whether Supabase credentials (URL and Anon key) are configured.
  */
 export function isSupabaseConfigured(): boolean {
   const config = getSupabaseConfig();
-  return Boolean(config.url && config.anonKey);
+  if (!config.url || !config.anonKey) return false;
+  if (config.anonKey === 'your-anon-public-api-key') return false;
+  return isValidSupabaseUrl(config.url);
 }
 
 /**
@@ -111,7 +144,7 @@ export function isSupabaseConfigured(): boolean {
  */
 export function getSupabaseClient(): SupabaseClient | null {
   const config = getSupabaseConfig();
-  if (!config.url || !config.anonKey) {
+  if (!isSupabaseConfigured()) {
     return null;
   }
 
@@ -179,9 +212,12 @@ export async function testSupabaseConnection(): Promise<{
           tableTested: tables.runs
         };
       }
+      const friendlyMsg = formatSupabaseNetworkError(error.message, getSupabaseConfig().url);
       return {
         connected: false,
-        message: `Supabase query error: ${error.message} (${error.code || 'unknown'})`,
+        message: friendlyMsg === error.message
+          ? `Supabase query error: ${error.message} (${error.code || 'unknown'})`
+          : friendlyMsg,
         tableExists: false,
         tableTested: tables.runs
       };
@@ -196,7 +232,7 @@ export async function testSupabaseConnection(): Promise<{
   } catch (err: any) {
     return {
       connected: false,
-      message: err?.message || 'Failed to reach Supabase endpoint.',
+      message: formatSupabaseNetworkError(err?.message, getSupabaseConfig().url),
       tableExists: false,
       tableTested: tables.runs
     };
@@ -275,12 +311,13 @@ export async function insertBenchmarkRunToSupabase(
       .upsert(runPayload, { onConflict: 'id' });
 
     if (runError) {
-      console.error(`[Supabase] Error inserting ${tables.runs}:`, runError);
+      const friendlyErr = formatSupabaseNetworkError(runError.message, getSupabaseConfig().url);
+      console.warn(`[Supabase] Warning inserting ${tables.runs}:`, friendlyErr);
       return {
         success: false,
         runId: entry.id,
         insertedCount: 0,
-        error: `Failed to insert benchmark run into "${tables.runs}": ${runError.message}`
+        error: `Failed to insert benchmark run into "${tables.runs}": ${friendlyErr}`
       };
     }
 
@@ -319,12 +356,13 @@ export async function insertBenchmarkRunToSupabase(
         .upsert(resultsPayload, { onConflict: 'id' });
 
       if (resultsError) {
-        console.error(`[Supabase] Error inserting ${tables.results}:`, resultsError);
+        const friendlyErr = formatSupabaseNetworkError(resultsError.message, getSupabaseConfig().url);
+        console.warn(`[Supabase] Warning inserting ${tables.results}:`, friendlyErr);
         return {
           success: false,
           runId: entry.id,
           insertedCount: 0,
-          error: `Run created, but failed to insert model results into "${tables.results}": ${resultsError.message}`
+          error: `Run created, but failed to insert model results into "${tables.results}": ${friendlyErr}`
         };
       }
     }
@@ -335,12 +373,13 @@ export async function insertBenchmarkRunToSupabase(
       insertedCount: entry.results.length
     };
   } catch (err: any) {
-    console.error('[Supabase] Exception during insertBenchmarkRun:', err);
+    const friendlyErr = formatSupabaseNetworkError(err?.message, getSupabaseConfig().url);
+    console.warn('[Supabase] Exception during insertBenchmarkRun:', friendlyErr);
     return {
       success: false,
       runId: entry.id,
       insertedCount: 0,
-      error: err?.message || 'Unexpected error while inserting to Supabase'
+      error: friendlyErr || 'Unexpected error while inserting to Supabase'
     };
   }
 }
@@ -382,11 +421,11 @@ export async function fetchSupabaseTableData(
       if (error.code === '42703' || error.message?.includes('does not exist')) {
         const fallback = await client.from(tableName).select('*', { count: 'exact' }).range(offset, offset + limit - 1);
         if (fallback.error) {
-          return { data: [], count: null, error: fallback.error.message };
+          return { data: [], count: null, error: formatSupabaseNetworkError(fallback.error.message, getSupabaseConfig().url) };
         }
         return { data: fallback.data || [], count: fallback.count ?? (fallback.data?.length || 0), error: null };
       }
-      return { data: [], count: null, error: error.message };
+      return { data: [], count: null, error: formatSupabaseNetworkError(error.message, getSupabaseConfig().url) };
     }
 
     return {
@@ -395,7 +434,7 @@ export async function fetchSupabaseTableData(
       error: null
     };
   } catch (err: any) {
-    return { data: [], count: null, error: err?.message || 'Failed to query Supabase table' };
+    return { data: [], count: null, error: formatSupabaseNetworkError(err?.message, getSupabaseConfig().url) || 'Failed to query Supabase table' };
   }
 }
 
@@ -420,14 +459,16 @@ export async function updateResultRatingInSupabase(
       .eq('id', resultId);
 
     if (error) {
-      console.error('[Supabase] Error updating result rating:', error);
-      return { success: false, error: error.message };
+      const friendlyErr = formatSupabaseNetworkError(error.message, getSupabaseConfig().url);
+      console.warn('[Supabase] Warning updating result rating:', friendlyErr);
+      return { success: false, error: friendlyErr };
     }
 
     return { success: true };
   } catch (err: any) {
-    console.error('[Supabase] Exception during updateResultRatingInSupabase:', err);
-    return { success: false, error: err?.message || 'Unexpected error while updating rating' };
+    const friendlyErr = formatSupabaseNetworkError(err?.message, getSupabaseConfig().url);
+    console.warn('[Supabase] Exception during updateResultRatingInSupabase:', friendlyErr);
+    return { success: false, error: friendlyErr || 'Unexpected error while updating rating' };
   }
 }
 

@@ -64,8 +64,10 @@ import {
   Code,
   FileText,
   Eye,
+  EyeOff,
   Share2,
-  Volume2
+  Volume2,
+  ShieldCheck
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { ModelResult, HistoryEntry } from "./types";
@@ -76,7 +78,7 @@ import { ModelComparisonView } from "./components/ModelComparisonView";
 import { ModelXYGraph } from "./components/ModelXYGraph";
 import { DocumentationModal } from "./components/DocumentationModal";
 import { SystemPromptModal } from "./components/SystemPromptModal";
-import { COMMON_TEST_PROMPTS, NERDY_KINGS_PROMPTS, CLASSIC_TEST_PROMPTS, HTMLGAMES_TEST_PROMPTS } from "./data/prompts";
+import { COMMON_TEST_PROMPTS, NERDY_KINGS_PROMPTS, CLASSIC_TEST_PROMPTS, HTMLGAMES_TEST_PROMPTS, INTERNET_TEST_PROMPTS } from "./data/prompts";
 import { convertHistoryToCSV, downloadCSV } from "./lib/csvExport";
 import {
   buildApiUrl,
@@ -90,6 +92,16 @@ import {
   getSupabaseConfig, 
   isSupabaseConfigured 
 } from "./lib/supabase";
+import {
+  CustomHeaderRow,
+  getEnvLiteLLMProxyApiKey,
+  formatLiteLLMAuthValue,
+  prependLiteLLMKeyToHeaders,
+  parseCustomHeadersToRows,
+  serializeRowsToCustomHeaders,
+  verifyAndSyncCustomHeaders,
+  HeaderVerificationResult,
+} from "./lib/customHeaders";
 
 export type ThemeMode = 'light' | 'dark' | 'sepia-light' | 'sepia-dark' | 'sepia-green';
 
@@ -248,7 +260,16 @@ export default function App() {
     setCopiedEndpoint(true);
     setTimeout(() => setCopiedEndpoint(false), 2000);
   };
-  const [customHeaders, setCustomHeaders] = useState("x-litellm-api-key: Bearer sk-1234");
+  const envLiteLLMProxyKey = getEnvLiteLLMProxyApiKey();
+  const [customHeaders, setCustomHeaders] = useState<string>(() =>
+    prependLiteLLMKeyToHeaders("", envLiteLLMProxyKey)
+  );
+  const [headerTableRows, setHeaderTableRows] = useState<CustomHeaderRow[]>(() =>
+    parseCustomHeadersToRows(prependLiteLLMKeyToHeaders("", envLiteLLMProxyKey))
+  );
+  const [showHeadersTableForm, setShowHeadersTableForm] = useState<boolean>(true);
+  const [maskedHeaderRows, setMaskedHeaderRows] = useState<Record<string, boolean>>({});
+  const [headerVerifyStatus, setHeaderVerifyStatus] = useState<HeaderVerificationResult | null>(null);
   const [showEndpointField, setShowEndpointField] = useState<boolean>(true);
   const [showCustomHeadersField, setShowCustomHeadersField] = useState<boolean>(true);
   const [modelList, setModelList] = useState("free");
@@ -764,7 +785,9 @@ export default function App() {
           }
           const headersVal = sourceObj.customHeaders ?? sourceObj.headers;
           if (typeof headersVal === 'string') {
-            setCustomHeaders(headersVal);
+            const nextHeaders = prependLiteLLMKeyToHeaders(headersVal);
+            setCustomHeaders(nextHeaders);
+            setHeaderTableRows(parseCustomHeadersToRows(nextHeaders));
             setShowCustomHeadersField(true);
             replacedHeaders = true;
           }
@@ -914,7 +937,9 @@ export default function App() {
     }
     const headersVal = entry.customHeaders ?? entry.headers;
     if (typeof headersVal === "string") {
-      setCustomHeaders(headersVal);
+      const nextHeaders = prependLiteLLMKeyToHeaders(headersVal);
+      setCustomHeaders(nextHeaders);
+      setHeaderTableRows(parseCustomHeadersToRows(nextHeaders));
       setShowCustomHeadersField(true);
     }
 
@@ -1032,7 +1057,7 @@ export default function App() {
         lastInsertedRunIdRef.current = newEntry.id;
         const supabaseConfig = getSupabaseConfig();
 
-        if (supabaseConfig.autoSync && supabaseConfig.url && supabaseConfig.anonKey) {
+        if (supabaseConfig.autoSync && isSupabaseConfigured()) {
           setSupabaseSyncStatus({ status: 'syncing', runId: newEntry.id });
           setSupabaseSyncLogs(prev => [
             {
@@ -2226,13 +2251,237 @@ export default function App() {
                       </div>
                     </div>
                     {showCustomHeadersField && (
-                      <textarea 
-                        value={customHeaders}
-                        onChange={(e) => setCustomHeaders(e.target.value)}
-                        data-testid="custom-headers-textarea"
-                        className="w-full px-3 py-2 bg-gray-50 dark:bg-[#0b0f17] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all min-h-[64px] font-mono leading-relaxed"
-                        placeholder="x-litellm-api-key: Bearer sk-1234"
-                      />
+                      <div className="space-y-2">
+                        <textarea 
+                          value={customHeaders}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setCustomHeaders(nextVal);
+                            setHeaderTableRows(parseCustomHeadersToRows(nextVal));
+                            setHeaderVerifyStatus(null);
+                          }}
+                          data-testid="custom-headers-textarea"
+                          className="w-full px-3 py-2 bg-gray-50 dark:bg-[#0b0f17] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all min-h-[64px] font-mono leading-relaxed"
+                          placeholder="x-litellm-api-key: Bearer sk-1234"
+                        />
+
+                        {/* Sub Editable Table Form + LITELLM_PROXY_API_KEY Verify/Prepend */}
+                        <div
+                          data-testid="custom-headers-table-panel"
+                          className="rounded-xl border border-gray-200/80 dark:border-gray-800 bg-gray-50/70 dark:bg-[#0b0f17]/80 overflow-hidden"
+                        >
+                          <div className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-gray-200/70 dark:border-gray-800 bg-white/60 dark:bg-[#111622]/60">
+                            <button
+                              type="button"
+                              onClick={() => setShowHeadersTableForm(prev => !prev)}
+                              className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                              data-testid="toggle-headers-subtable"
+                            >
+                              <span>Header Table</span>
+                              <span className="px-1.5 py-0.5 rounded bg-gray-200/80 dark:bg-gray-800 text-[9px] font-mono text-gray-600 dark:text-gray-400">
+                                {headerTableRows.length}
+                              </span>
+                              {envLiteLLMProxyKey ? (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-[9px] font-semibold normal-case"
+                                  title="LITELLM_PROXY_API_KEY detected in environment"
+                                >
+                                  env: LITELLM_PROXY_API_KEY
+                                </span>
+                              ) : null}
+                              {showHeadersTableForm ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                            </button>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const result = verifyAndSyncCustomHeaders(customHeaders);
+                                  if (result.updatedHeaders !== customHeaders) {
+                                    setCustomHeaders(result.updatedHeaders);
+                                    setHeaderTableRows(parseCustomHeadersToRows(result.updatedHeaders));
+                                  }
+                                  setHeaderVerifyStatus(result);
+                                }}
+                                data-testid="verify-headers-btn"
+                                title="Verify headers syntax & prepend LITELLM_PROXY_API_KEY if set in env"
+                                className="flex items-center gap-1 px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-md text-[10px] font-bold transition-colors cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>Verify</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const existingIdx = headerTableRows.findIndex(
+                                    r => r.key.trim().toLowerCase() === 'x-litellm-api-key'
+                                  );
+                                  if (existingIdx !== -1) {
+                                    setShowHeadersTableForm(true);
+                                    return;
+                                  }
+                                  const envVal = getEnvLiteLLMProxyApiKey();
+                                  const newRow: CustomHeaderRow = {
+                                    id: `hdr-${Date.now()}`,
+                                    key: 'x-litellm-api-key',
+                                    value: envVal ? formatLiteLLMAuthValue(envVal) : 'Bearer ',
+                                  };
+                                  const nextRows = [newRow, ...headerTableRows];
+                                  setHeaderTableRows(nextRows);
+                                  setCustomHeaders(serializeRowsToCustomHeaders(nextRows));
+                                  setHeaderVerifyStatus(null);
+                                  setShowHeadersTableForm(true);
+                                }}
+                                data-testid="add-litellm-header-btn"
+                                title="Add editable x-litellm-api-key header row"
+                                className="flex items-center gap-1 px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-md text-[10px] font-bold transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                                <span>x-litellm-api-key</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const newRow: CustomHeaderRow = {
+                                    id: `hdr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                    key: '',
+                                    value: '',
+                                  };
+                                  setHeaderTableRows(prev => [...prev, newRow]);
+                                  setShowHeadersTableForm(true);
+                                }}
+                                data-testid="add-header-row-btn"
+                                title="Add new editable header row"
+                                className="flex items-center gap-1 px-2 py-0.5 bg-white hover:bg-gray-100 dark:bg-[#161c28] dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded-md text-[10px] font-bold transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                                <span>Row</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {headerVerifyStatus && (
+                            <div
+                              data-testid="headers-verify-status"
+                              className={`px-2.5 py-1.5 text-[10px] font-medium border-b border-gray-200/70 dark:border-gray-800 flex items-center justify-between gap-2 ${
+                                headerVerifyStatus.valid
+                                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              <span className="truncate">{headerVerifyStatus.message}</span>
+                              <button
+                                type="button"
+                                onClick={() => setHeaderVerifyStatus(null)}
+                                aria-label="Dismiss header verification status"
+                                className="text-current opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
+
+                          {showHeadersTableForm && (
+                            <div className="p-2">
+                              {headerTableRows.length === 0 ? (
+                                <div className="text-[11px] text-gray-400 dark:text-gray-500 text-center py-2">
+                                  No headers configured. Click <span className="font-semibold text-indigo-500">+ x-litellm-api-key</span> or <span className="font-semibold">+ Row</span>, or set <code className="font-mono text-[10px]">LITELLM_PROXY_API_KEY</code> in env.
+                                </div>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table data-testid="custom-headers-table" className="w-full text-left border-collapse">
+                                    <thead>
+                                      <tr className="text-[9px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 border-b border-gray-200/70 dark:border-gray-800">
+                                        <th className="pb-1 pr-1.5 w-[42%]">Header</th>
+                                        <th className="pb-1 pr-1.5 w-[48%]">Value</th>
+                                        <th className="pb-1 text-right w-[10%]"></th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-200/50 dark:divide-gray-800/60">
+                                      {headerTableRows.map((row, idx) => {
+                                        const isSensitive = /key|token|auth|secret/i.test(row.key);
+                                        const isMasked = maskedHeaderRows[row.id] ?? isSensitive;
+                                        return (
+                                          <tr key={row.id} data-testid={`header-table-row-${idx}`}>
+                                            <td className="py-1 pr-1.5">
+                                              <input
+                                                type="text"
+                                                value={row.key}
+                                                onChange={(e) => {
+                                                  const nextRows = headerTableRows.map((r, rIdx) =>
+                                                    rIdx === idx ? { ...r, key: e.target.value } : r
+                                                  );
+                                                  setHeaderTableRows(nextRows);
+                                                  setCustomHeaders(serializeRowsToCustomHeaders(nextRows));
+                                                  setHeaderVerifyStatus(null);
+                                                }}
+                                                placeholder="x-litellm-api-key"
+                                                aria-label={`Header name row ${idx + 1}`}
+                                                className="w-full px-2 py-1 text-[11px] font-mono bg-white dark:bg-[#111622] border border-gray-200 dark:border-gray-700 rounded-md text-gray-800 dark:text-gray-200 outline-none focus:ring-1 focus:ring-indigo-500"
+                                              />
+                                            </td>
+                                            <td className="py-1 pr-1.5">
+                                              <div className="relative flex items-center">
+                                                <input
+                                                  type={isMasked ? 'password' : 'text'}
+                                                  value={row.value}
+                                                  onChange={(e) => {
+                                                    const nextRows = headerTableRows.map((r, rIdx) =>
+                                                      rIdx === idx ? { ...r, value: e.target.value } : r
+                                                    );
+                                                    setHeaderTableRows(nextRows);
+                                                    setCustomHeaders(serializeRowsToCustomHeaders(nextRows));
+                                                    setHeaderVerifyStatus(null);
+                                                  }}
+                                                  placeholder="Bearer ..."
+                                                  aria-label={`Header value row ${idx + 1}`}
+                                                  className="w-full px-2 py-1 pr-6 text-[11px] font-mono bg-white dark:bg-[#111622] border border-gray-200 dark:border-gray-700 rounded-md text-gray-800 dark:text-gray-200 outline-none focus:ring-1 focus:ring-indigo-500"
+                                                />
+                                                {isSensitive && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setMaskedHeaderRows(prev => ({
+                                                        ...prev,
+                                                        [row.id]: !isMasked,
+                                                      }))
+                                                    }
+                                                    title={isMasked ? 'Show header value' : 'Mask header value'}
+                                                    aria-label={isMasked ? `Show header value row ${idx + 1}` : `Hide header value row ${idx + 1}`}
+                                                    className="absolute right-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 cursor-pointer"
+                                                  >
+                                                    {isMasked ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                                  </button>
+                                                )}
+                                              </div>
+                                            </td>
+                                            <td className="py-1 text-right">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const nextRows = headerTableRows.filter((_, rIdx) => rIdx !== idx);
+                                                  setHeaderTableRows(nextRows);
+                                                  setCustomHeaders(serializeRowsToCustomHeaders(nextRows));
+                                                  setHeaderVerifyStatus(null);
+                                                }}
+                                                title="Remove header"
+                                                aria-label={`Remove header row ${idx + 1}`}
+                                                className="p-1 text-gray-400 hover:text-red-500 rounded cursor-pointer"
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     )}
                   </div>
 
@@ -2576,144 +2825,210 @@ export default function App() {
                   </div>
 
                   <div className="pt-2">
-                    <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-[#0b0f17] rounded-xl border border-gray-100 dark:border-gray-800">
-                      <div className="flex items-center gap-3">
-                        <div className={`p-2 rounded-lg ${isParallel ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400' : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400'}`}>
-                          <Zap className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">Parallel Mode</p>
-                          <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Concurrent requests</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <input 
-                          type="checkbox" 
-                          checked={isParallel}
-                          onChange={(e) => setIsParallel(e.target.checked)}
-                          data-testid="parallel-mode-checkbox"
-                          className="w-5 h-5 rounded-md border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                        />
-                        {isParallel && (
-                          <input 
-                            type="number" 
-                            value={parallelCount}
-                            onChange={(e) => setParallelCount(parseInt(e.target.value) || 1)}
-                            className="w-12 py-1 text-center bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-lg text-sm font-bold focus:ring-2 focus:ring-indigo-500/20 outline-none"
-                            min="1"
-                            max="10"
-                          />
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Stream Response (SSE) Toggle */}
-                    <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-[#0b0f17] rounded-xl border border-gray-100 dark:border-gray-800 mt-2">
-                      <div className="flex items-center gap-3">
-                        <div className={`p-2 rounded-lg ${streamResponse ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400' : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400'}`}>
-                          <Activity className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">Stream Tokens (SSE)</p>
-                          <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Prevents 50s idle gateway drops</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={streamResponse}
-                        onClick={() => setStreamResponse(!streamResponse)}
-                        className={`w-11 h-6 flex items-center rounded-full p-1 cursor-pointer transition-colors duration-200 ease-in-out ${
-                          streamResponse ? 'bg-indigo-600' : 'bg-gray-300 dark:bg-gray-700'
-                        }`}
-                        title="Toggle Server-Sent Events (SSE) streaming"
-                      >
+                    {/* Compact Single-Line Quick Settings Bar with Hover Details */}
+                    <div
+                      data-testid="config-quick-toggles-bar"
+                      className="grid grid-cols-4 gap-1.5"
+                    >
+                      {/* 1. Parallel Mode */}
+                      <div className="relative group/parallel min-w-0">
                         <div
-                          className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform duration-200 ease-in-out ${
-                            streamResponse ? 'translate-x-5' : 'translate-x-0'
+                          className={`h-9 px-2 rounded-xl border flex items-center justify-between gap-1 transition-colors ${
+                            isParallel
+                              ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800/80'
+                              : 'bg-gray-50 dark:bg-[#0b0f17] border-gray-100 dark:border-gray-800 hover:border-gray-200 dark:hover:border-gray-700'
                           }`}
-                        />
-                      </button>
-                    </div>
-
-                    {/* Request Timeout Control */}
-                    <div className="p-3 bg-gray-50 dark:bg-[#0b0f17] rounded-xl border border-gray-100 dark:border-gray-800 space-y-2 mt-2">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <div className="p-2 rounded-lg bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-                            <Clock className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">Request Timeout</p>
-                            <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase font-bold">Sent to LiteLLM / proxy</p>
+                        >
+                          <label
+                            htmlFor="parallel-mode-checkbox-input"
+                            className="flex items-center gap-1 min-w-0 cursor-pointer"
+                            title="Parallel Mode — Concurrent requests"
+                          >
+                            <Zap className={`w-3.5 h-3.5 shrink-0 ${isParallel ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'}`} />
+                            <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 truncate">
+                              Parallel
+                            </span>
+                          </label>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <input
+                              id="parallel-mode-checkbox-input"
+                              type="checkbox"
+                              checked={isParallel}
+                              onChange={(e) => setIsParallel(e.target.checked)}
+                              data-testid="parallel-mode-checkbox"
+                              aria-label="Parallel Mode"
+                              className="w-3.5 h-3.5 rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                            />
+                            {isParallel && (
+                              <input
+                                type="number"
+                                value={parallelCount}
+                                onChange={(e) => setParallelCount(parseInt(e.target.value) || 1)}
+                                aria-label="Parallel thread count"
+                                className="w-8 py-0.5 text-center bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded text-[11px] font-bold focus:ring-1 focus:ring-indigo-500 outline-none"
+                                min="1"
+                                max="10"
+                              />
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            aria-label="Request Timeout in seconds"
-                            value={timeoutSeconds}
-                            onChange={(e) => {
-                              const val = e.target.value.replace(/[^0-9]/g, "");
-                              setTimeoutSeconds(val ? Math.max(1, parseInt(val, 10)) : 60);
-                            }}
-                            className="w-16 py-1 px-2 text-right bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-lg text-xs font-mono font-bold focus:ring-2 focus:ring-indigo-500/20 outline-none"
-                          />
-                          <span className="text-xs font-bold text-gray-500 dark:text-gray-400">s</span>
+                        {/* Hover Tooltip Card */}
+                        <div className="opacity-0 pointer-events-none group-hover/parallel:opacity-100 group-hover/parallel:pointer-events-auto group-focus-within/parallel:opacity-100 group-focus-within/parallel:pointer-events-auto transition-opacity duration-150 absolute bottom-full left-0 mb-1.5 w-52 p-2.5 rounded-xl bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 shadow-lg z-40">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-gray-900 dark:text-gray-100">Parallel Mode</span>
+                            <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${isParallel ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300' : 'bg-gray-100 dark:bg-gray-800 text-gray-500'}`}>
+                              {isParallel ? `${parallelCount} threads` : 'Sequential'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
+                            Dispatch concurrent model requests in batches (1–10 threads).
+                          </p>
                         </div>
                       </div>
 
-                      {/* Quick Presets */}
-                      <div className="flex items-center gap-1.5 pt-1">
-                        {[60, 180, 300, 600].map((t) => (
+                      {/* 2. Stream Tokens (SSE) */}
+                      <div className="relative group/sse min-w-0">
+                        <div
+                          onClick={() => setStreamResponse(!streamResponse)}
+                          className={`h-9 px-2 rounded-xl border flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                            streamResponse
+                              ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800/80'
+                              : 'bg-gray-50 dark:bg-[#0b0f17] border-gray-100 dark:border-gray-800 hover:border-gray-200 dark:hover:border-gray-700'
+                          }`}
+                          title="Stream Tokens (SSE) — Prevents 50s idle gateway drops"
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            <Activity className={`w-3.5 h-3.5 shrink-0 ${streamResponse ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'}`} />
+                            <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 truncate">
+                              SSE
+                            </span>
+                          </div>
                           <button
-                            key={t}
                             type="button"
-                            onClick={() => setTimeoutSeconds(t)}
-                            className={`px-2 py-1 text-[10px] font-bold rounded-md transition-all cursor-pointer ${
-                              timeoutSeconds === t
-                                ? "bg-indigo-600 text-white shadow-xs"
-                                : "bg-white dark:bg-[#161c28] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                            role="switch"
+                            aria-checked={streamResponse}
+                            aria-label="Stream Tokens (SSE)"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setStreamResponse(!streamResponse);
+                            }}
+                            className={`w-7 h-4 flex items-center rounded-full p-0.5 cursor-pointer transition-colors duration-200 shrink-0 ${
+                              streamResponse ? 'bg-indigo-600' : 'bg-gray-300 dark:bg-gray-700'
                             }`}
                           >
-                            {t >= 60 ? `${t / 60}m` : `${t}s`}
+                            <div
+                              className={`bg-white w-3 h-3 rounded-full shadow-xs transform transition-transform duration-200 ${
+                                streamResponse ? 'translate-x-3' : 'translate-x-0'
+                              }`}
+                            />
                           </button>
-                        ))}
-                        <span className="text-[10px] text-gray-400 ml-auto font-mono">
-                          {timeoutSeconds >= 300 ? "✓ 50s+ Safe" : "⚠️ Short"}
-                        </span>
+                        </div>
+                        {/* Hover Tooltip Card */}
+                        <div className="opacity-0 pointer-events-none group-hover/sse:opacity-100 group-focus-within/sse:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 w-52 p-2.5 rounded-xl bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 shadow-lg z-40">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-gray-900 dark:text-gray-100">Stream Tokens (SSE)</span>
+                            <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${streamResponse ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300' : 'bg-gray-100 dark:bg-gray-800 text-gray-500'}`}>
+                              {streamResponse ? 'On' : 'Off'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
+                            Streams tokens continuously to prevent 50s idle gateway drops.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* 3. Request Timeout */}
+                      <div className="relative group/timeout min-w-0">
+                        <div
+                          className="h-9 px-2 rounded-xl border border-gray-100 dark:border-gray-800 hover:border-gray-200 dark:hover:border-gray-700 bg-gray-50 dark:bg-[#0b0f17] flex items-center justify-between gap-1 transition-colors"
+                          title={`Request Timeout: ${timeoutSeconds}s (hover for presets)`}
+                        >
+                          <Clock className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                          <div className="flex items-center gap-0.5 min-w-0 ml-auto">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              aria-label="Request Timeout in seconds"
+                              value={timeoutSeconds}
+                              onChange={(e) => {
+                                const val = e.target.value.replace(/[^0-9]/g, "");
+                                setTimeoutSeconds(val ? Math.max(1, parseInt(val, 10)) : 60);
+                              }}
+                              className="w-10 py-0.5 px-1 text-right bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded text-[11px] font-mono font-bold focus:ring-1 focus:ring-indigo-500 outline-none"
+                            />
+                            <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">s</span>
+                          </div>
+                        </div>
+                        {/* Hover / Focus Popover with Quick Presets */}
+                        <div className="opacity-0 pointer-events-none group-hover/timeout:opacity-100 group-hover/timeout:pointer-events-auto group-focus-within/timeout:opacity-100 group-focus-within/timeout:pointer-events-auto transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 w-52 p-2.5 rounded-xl bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 shadow-lg z-40">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-gray-900 dark:text-gray-100">Request Timeout</span>
+                            <span className="text-[10px] text-gray-400 font-mono">
+                              {timeoutSeconds >= 300 ? "✓ 50s+ Safe" : "⚠️ Short"}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 mb-2">
+                            Sent to LiteLLM / proxy
+                          </p>
+                          <div className="flex items-center gap-1">
+                            {[60, 180, 300, 600].map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => setTimeoutSeconds(t)}
+                                className={`flex-1 py-1 text-[10px] font-bold rounded-md transition-all cursor-pointer ${
+                                  timeoutSeconds === t
+                                    ? "bg-indigo-600 text-white shadow-xs"
+                                    : "bg-gray-50 dark:bg-[#0b0f17] text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                                }`}
+                              >
+                                {t >= 60 ? `${t / 60}m` : `${t}s`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 4. Supabase Sync */}
+                      <div className="relative group/supa min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsSupabaseModalOpen(true)}
+                          data-testid="config-supabase-sync-btn"
+                          className={`w-full h-9 px-2 rounded-xl border flex items-center justify-between gap-1 transition-colors cursor-pointer ${
+                            isSupabaseConfigured()
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400'
+                              : 'bg-gray-50 dark:bg-[#0b0f17] border-gray-100 dark:border-gray-800 hover:border-emerald-400 dark:hover:border-emerald-600'
+                          }`}
+                          title={isSupabaseConfigured() ? "Supabase Sync Active — Click to Manage" : "Supabase Sync — Click to Setup"}
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            <Database className={`w-3.5 h-3.5 shrink-0 ${isSupabaseConfigured() ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'}`} />
+                            <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 truncate">
+                              Supabase
+                            </span>
+                          </div>
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isSupabaseConfigured() ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'
+                            }`}
+                          />
+                        </button>
+                        {/* Hover Tooltip Card */}
+                        <div className="opacity-0 pointer-events-none group-hover/supa:opacity-100 group-focus-within/supa:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 mb-1.5 w-52 p-2.5 rounded-xl bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 shadow-lg z-40">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-gray-900 dark:text-gray-100">Supabase Sync</span>
+                            <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${isSupabaseConfigured() ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400' : 'bg-gray-100 dark:bg-gray-800 text-gray-500'}`}>
+                              {isSupabaseConfigured() ? 'Active' : 'Setup'}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
+                            {isSupabaseConfigured() ? "Inserts results to Supabase on run. Click to manage." : "Store benchmark runs in PostgreSQL. Click to configure."}
+                          </p>
+                        </div>
                       </div>
                     </div>
 
-                    {/* Supabase Database Sync Card */}
-                    <div className="flex items-center justify-between p-3 bg-gray-50 dark:bg-[#0b0f17] rounded-xl border border-gray-100 dark:border-gray-800 mt-2">
-                      <div className="flex items-center gap-3">
-                        <div className={`p-2 rounded-lg ${isSupabaseConfigured() ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400' : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400'}`}>
-                          <Database className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
-                            Supabase Sync
-                            {isSupabaseConfigured() && (
-                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400">
-                                Active
-                              </span>
-                            )}
-                          </p>
-                          <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">
-                            {isSupabaseConfigured() ? "Inserts results to Supabase on run" : "Store runs in PostgreSQL"}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsSupabaseModalOpen(true)}
-                        className="text-xs font-bold px-2.5 py-1.5 bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 hover:border-emerald-500 dark:hover:border-emerald-500 rounded-lg text-gray-700 dark:text-gray-300 transition-colors cursor-pointer"
-                      >
-                        {isSupabaseConfigured() ? 'Manage' : 'Setup'}
-                      </button>
-                    </div>
 
                     <div className="pt-2 flex items-center justify-between border-t border-gray-100 dark:border-gray-800 mt-2">
                       <span className="text-[11px] text-gray-500 dark:text-gray-400 font-medium">Ready to test prompt?</span>
@@ -2796,6 +3111,9 @@ export default function App() {
                         const preset = COMMON_TEST_PROMPTS.find(p => p.id === val);
                         if (preset) {
                           setPrompt(preset.prompt);
+                          if (preset.recommendedWebSearch && webSearchMode === 'off') {
+                            setWebSearchMode(preset.recommendedWebSearch);
+                          }
                         }
                       }}
                       data-testid="common-prompts-select"
@@ -2803,21 +3121,28 @@ export default function App() {
                       className="text-[11px] font-medium h-6 py-0 px-2 bg-gray-50 dark:bg-[#0b0f17] border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer max-w-[180px] sm:max-w-[210px] truncate transition-colors"
                     >
                       <option value="">Select prompt preset...</option>
-                      <optgroup label="👑 Prompts Nerdy Kings (18)">
+                      <optgroup label={`🌐 Internet & Web Search (${INTERNET_TEST_PROMPTS.length})`}>
+                        {INTERNET_TEST_PROMPTS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title} - {p.subtitle}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={`👑 Prompts Nerdy Kings (${NERDY_KINGS_PROMPTS.length})`}>
                         {NERDY_KINGS_PROMPTS.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.title} - {p.subtitle}
                           </option>
                         ))}
                       </optgroup>
-                      <optgroup label="⚡ Classic Benchmarks (14)">
+                      <optgroup label={`⚡ Classic Benchmarks (${CLASSIC_TEST_PROMPTS.length})`}>
                         {CLASSIC_TEST_PROMPTS.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.title} - {p.subtitle}
                           </option>
                         ))}
                       </optgroup>
-                      <optgroup label="⚡ HTML Games (4)">
+                      <optgroup label={`⚡ HTML Games (${HTMLGAMES_TEST_PROMPTS.length})`}>
                         {HTMLGAMES_TEST_PROMPTS.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.title} - {p.subtitle}
@@ -3203,6 +3528,17 @@ export default function App() {
                         <Loader2 className="w-3 h-3 animate-spin text-indigo-600 dark:text-indigo-400" />
                         <span className="hidden sm:inline">Saving to Supabase...</span>
                       </span>
+                    )}
+                    {supabaseSyncStatus?.status === 'error' && (
+                      <button
+                        type="button"
+                        onClick={() => setIsSupabaseModalOpen(true)}
+                        className="flex items-center gap-1 px-2 py-0.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-[10px] font-bold rounded-md transition-colors cursor-pointer"
+                        title={supabaseSyncStatus.message || "Supabase sync failed — click to inspect settings"}
+                      >
+                        <AlertCircle className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                        <span className="hidden sm:inline">Supabase Sync Failed</span>
+                      </button>
                     )}
                     {statusCounts.error + statusCounts.pending + statusCounts.idle > 0 && (
                       <div className="relative group">

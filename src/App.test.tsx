@@ -652,6 +652,19 @@ describe("LLM Multi-Tester App", () => {
     // Select Nerdy Kings prompt: Clone MacOS
     fireEvent.change(select, { target: { value: "nerdy-clone-macos" } });
     expect(promptTextarea.value).toContain("MacOS");
+
+    // Verify the 5 Internet & Web Search presets are present
+    expect(screen.getByText(/Latest AI & LLM Releases/i)).toBeInTheDocument();
+    expect(screen.getByText(/Frontend Stack Release Check/i)).toBeInTheDocument();
+    expect(screen.getByText(/Live LLM API Pricing Comparison/i)).toBeInTheDocument();
+    expect(screen.getByText(/Deep Fact-Check & Citation Audit/i)).toBeInTheDocument();
+    expect(screen.getByText(/Trending Open-Source Dev Tools/i)).toBeInTheDocument();
+
+    // Selecting an internet preset populates prompt and enables Web Search
+    fireEvent.change(select, { target: { value: "internet-ai-releases" } });
+    expect(promptTextarea.value).toContain("Search the web for the most notable AI and LLM model releases");
+    const webSearchCheckbox = screen.getByTestId("web-search-checkbox") as HTMLInputElement;
+    expect(webSearchCheckbox.checked).toBe(true);
   });
 
   it("switches to Model Comparison view and displays token diff side-by-side", async () => {
@@ -1429,6 +1442,68 @@ describe("LLM Multi-Tester App", () => {
     expect(toolbar.className).toContain("sticky");
     expect(toolbar.className).toContain("top-[58px]");
     expect(toolbar.className).toContain("z-20");
+  });
+
+  it("provides sub editable headers table form and verifies/prepends LITELLM_PROXY_API_KEY from env", () => {
+    const prevEnvKey = process.env.LITELLM_PROXY_API_KEY;
+    delete process.env.LITELLM_PROXY_API_KEY;
+
+    try {
+      render(<App />);
+
+      const headersTextarea = screen.getByTestId("custom-headers-textarea") as HTMLTextAreaElement;
+      expect(headersTextarea.value).toBe("");
+
+      // Add x-litellm-api-key via sub-table quick button and edit its value in the table row
+      const addLiteLLMBtn = screen.getByTestId("add-litellm-header-btn");
+      fireEvent.click(addLiteLLMBtn);
+
+      const valueInput = screen.getByLabelText("Header value row 1") as HTMLInputElement;
+      fireEvent.change(valueInput, { target: { value: "Bearer sk-user-table-key" } });
+      expect(headersTextarea.value).toBe("x-litellm-api-key: Bearer sk-user-table-key");
+
+      // Set env LITELLM_PROXY_API_KEY and click Verify to prepend to custom headers
+      process.env.LITELLM_PROXY_API_KEY = "sk-env-proxy-secret";
+      fireEvent.change(headersTextarea, { target: { value: "X-Custom: abc" } });
+
+      const verifyBtn = screen.getByTestId("verify-headers-btn");
+      fireEvent.click(verifyBtn);
+
+      expect(headersTextarea.value).toBe("x-litellm-api-key: Bearer sk-env-proxy-secret\nX-Custom: abc");
+      const verifyBanner = screen.getByTestId("headers-verify-status");
+      expect(verifyBanner).toHaveTextContent(/LITELLM_PROXY_API_KEY/i);
+    } finally {
+      if (prevEnvKey !== undefined) {
+        process.env.LITELLM_PROXY_API_KEY = prevEnvKey;
+      } else {
+        delete process.env.LITELLM_PROXY_API_KEY;
+      }
+    }
+  });
+
+  it("renders Parallel Mode, SSE, Request Timeout, and Supabase Sync in one compact single-line bar", () => {
+    render(<App />);
+
+    const bar = screen.getByTestId("config-quick-toggles-bar");
+    expect(bar).toBeInTheDocument();
+    expect(bar.className).toContain("grid-cols-4");
+
+    expect(screen.getByTestId("parallel-mode-checkbox")).toBeInTheDocument();
+    const sseSwitch = screen.getByRole("switch", { name: /Stream Tokens \(SSE\)/i });
+    expect(sseSwitch).toBeInTheDocument();
+    fireEvent.click(sseSwitch);
+    expect(sseSwitch).toHaveAttribute("aria-checked", "false");
+
+    const timeoutInput = screen.getByLabelText("Request Timeout in seconds") as HTMLInputElement;
+    expect(timeoutInput).toBeInTheDocument();
+    const preset1m = screen.getByRole("button", { name: "1m" });
+    fireEvent.click(preset1m);
+    expect(timeoutInput.value).toBe("60");
+
+    const supaBtn = screen.getByTestId("config-supabase-sync-btn");
+    expect(supaBtn).toBeInTheDocument();
+    fireEvent.click(supaBtn);
+    expect(screen.getByText("Supabase Database Setup")).toBeInTheDocument();
   });
 });
 

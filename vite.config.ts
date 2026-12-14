@@ -9,6 +9,7 @@ export default defineConfig(({mode}) => {
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      'process.env.LITELLM_PROXY_API_KEY': JSON.stringify(env.LITELLM_PROXY_API_KEY || env.VITE_LITELLM_PROXY_API_KEY || ''),
     },
     resolve: {
       alias: {
