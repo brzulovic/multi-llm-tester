@@ -282,6 +282,8 @@ export default function App() {
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
+  const [modelFilterMode, setModelFilterMode] = useState<'all' | 'selected' | 'unselected'>('all');
+  const modelSelectorListRef = useRef<HTMLDivElement>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [viewMode, setViewMode] = useState<"split" | "waterfall" | "cards" | "compare" | "graph">("split");
@@ -651,14 +653,60 @@ export default function App() {
       
       const data = await response.json();
       // OpenAI format is { data: [{ id: "model-id", ... }, ...] }
-      const models = (data.data || []).map((m: any) => m.id).sort();
+      const models = Array.from(
+        new Set<string>(
+          (data.data || [])
+            .map((m: any) => (typeof m?.id === 'string' ? m.id.trim() : ''))
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
       setAvailableModels(models);
+      setModelFilterMode('all');
       setShowModelSelector(true);
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to fetch models");
     } finally {
       setIsFetchingModels(false);
     }
+  };
+
+  const getFilteredAvailableModels = (
+    searchQuery: string = modelSearch,
+    filterMode: 'all' | 'selected' | 'unselected' = modelFilterMode,
+    selectedSet: Set<string> = new Set<string>(modelList.split("\n").map(m => m.trim()).filter(Boolean))
+  ) => {
+    const tokens = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return availableModels.filter((m) => {
+      const lower = m.toLowerCase();
+      if (tokens.length > 0 && !tokens.every((t) => lower.includes(t))) {
+        return false;
+      }
+      if (filterMode === 'selected') return selectedSet.has(m);
+      if (filterMode === 'unselected') return !selectedSet.has(m);
+      return true;
+    });
+  };
+
+  const renderHighlightedModelName = (model: string, searchQuery: string) => {
+    const tokens = Array.from(new Set(searchQuery.trim().split(/\s+/).filter(Boolean)));
+    if (tokens.length === 0) return model;
+    const escaped = tokens
+      .sort((a, b) => b.length - a.length)
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+    const parts = model.split(regex);
+    return parts.map((part, idx) =>
+      tokens.some((t) => part.toLowerCase() === t.toLowerCase()) ? (
+        <mark
+          key={`${model}-hl-${idx}`}
+          className="bg-amber-200/80 dark:bg-amber-500/35 text-gray-900 dark:text-amber-100 rounded-xs px-0.5 font-bold"
+        >
+          {part}
+        </mark>
+      ) : (
+        <React.Fragment key={`${model}-tx-${idx}`}>{part}</React.Fragment>
+      )
+    );
   };
 
   const toggleModel = (model: string) => {
@@ -673,17 +721,16 @@ export default function App() {
   const addModel = toggleModel;
 
   const selectAllModels = () => {
-    const currentSet = new Set(modelList.split("\n").map(m => m.trim()).filter(Boolean));
-    const matching = availableModels.filter(m => m.toLowerCase().includes(modelSearch.toLowerCase()));
+    const currentSet = new Set<string>(modelList.split("\n").map(m => m.trim()).filter(Boolean));
+    const matching = getFilteredAvailableModels(modelSearch, modelFilterMode, currentSet);
     matching.forEach(m => currentSet.add(m));
     setModelList(Array.from(currentSet).join("\n"));
   };
 
   const unselectAllModels = () => {
-    const matching = new Set(
-      availableModels.filter(m => m.toLowerCase().includes(modelSearch.toLowerCase()))
-    );
     const currentModels = modelList.split("\n").map(m => m.trim()).filter(Boolean);
+    const currentSet = new Set<string>(currentModels);
+    const matching = new Set<string>(getFilteredAvailableModels(modelSearch, modelFilterMode, currentSet));
     const remaining = currentModels.filter(m => !matching.has(m));
     setModelList(remaining.join("\n"));
   };
@@ -692,30 +739,39 @@ export default function App() {
 
   const sortModelList = (direction: 'asc' | 'desc') => {
     const models = modelList.split("\n").map(m => m.trim()).filter(Boolean);
-    if (models.length <= 1) return;
-    const sorted = [...models].sort((a, b) => {
+    const compare = (a: string, b: string) => {
       const cmp = a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
       return direction === 'asc' ? cmp : -cmp;
-    });
+    };
+    if (models.length > 1) {
+      setModelList([...models].sort(compare).join("\n"));
+    }
+    if (availableModels.length > 1) {
+      setAvailableModels(prev => [...prev].sort(compare));
+    }
     setModelSortOrder(direction);
-    setModelList(sorted.join("\n"));
   };
 
   const shuffleModelList = () => {
+    const shuffleArr = (items: string[]) => {
+      const shuffled = [...items];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      if (shuffled.length > 1 && shuffled.every((m, idx) => m === items[idx])) {
+        shuffled.reverse();
+      }
+      return shuffled;
+    };
     const models = modelList.split("\n").map(m => m.trim()).filter(Boolean);
-    if (models.length <= 1) return;
-    const shuffled = [...models];
-    // Fisher-Yates shuffle
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    if (models.length > 1) {
+      setModelList(shuffleArr(models).join("\n"));
     }
-    // If it happens to be the exact same order and length > 1, reverse it
-    if (shuffled.every((m, idx) => m === models[idx])) {
-      shuffled.reverse();
+    if (availableModels.length > 1) {
+      setAvailableModels(prev => shuffleArr(prev));
     }
     setModelSortOrder('random');
-    setModelList(shuffled.join("\n"));
   };
 
   const exportHistory = () => {
@@ -3162,31 +3218,41 @@ export default function App() {
                     className="w-full px-3 py-2 bg-gray-50 dark:bg-[#0b0f17] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all min-h-[110px] leading-relaxed"
                     placeholder="Enter your prompt here..."
                   />
-                  <div className="mt-3 flex gap-2">
-                    <button 
-                      onClick={generateResults}
-                      disabled={isGenerating || !prompt.trim() || !modelList.trim()}
-                      className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 dark:disabled:bg-gray-800 text-white font-bold py-2.5 px-4 rounded-xl shadow-md shadow-indigo-200 dark:shadow-indigo-950/50 transition-all flex items-center justify-center gap-2 group cursor-pointer text-xs sm:text-sm"
-                    >
-                      {isGenerating ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Play className="w-4 h-4 group-hover:scale-110 transition-transform" />
-                      )}
-                      <span>Generate</span>
-                    </button>
-                    <button 
-                      onClick={clearResults}
-                      className="p-2.5 bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-400 hover:text-red-500 hover:border-red-100 dark:hover:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all rounded-xl cursor-pointer"
-                      title="Clear Results"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
           </section>
+        </div>
+
+        {/* Always-Visible Sticky Generate Action Bar (outside #section-prompt container) */}
+        <div
+          data-testid="generate-action-bar"
+          className="sticky bottom-3 z-20 bg-white/95 dark:bg-[#111622]/95 backdrop-blur-md p-2 rounded-2xl border border-gray-200/80 dark:border-gray-800 shadow-lg shadow-gray-200/50 dark:shadow-black/40 flex gap-2"
+        >
+          <button
+            type="button"
+            onClick={generateResults}
+            disabled={isGenerating || !prompt.trim() || !modelList.trim()}
+            data-testid="sidebar-generate-btn"
+            className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 dark:disabled:bg-gray-800 text-white font-bold py-2.5 px-4 rounded-xl shadow-md shadow-indigo-200 dark:shadow-indigo-950/50 transition-all flex items-center justify-center gap-2 group cursor-pointer text-xs sm:text-sm"
+          >
+            {isGenerating ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Play className="w-4 h-4 group-hover:scale-110 transition-transform" />
+            )}
+            <span>Generate</span>
+          </button>
+          <button
+            type="button"
+            onClick={clearResults}
+            data-testid="sidebar-clear-results-btn"
+            className="p-2.5 bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-400 hover:text-red-500 hover:border-red-100 dark:hover:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all rounded-xl cursor-pointer"
+            title="Clear Results"
+            aria-label="Clear Results"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
         </div>
 
         {/* History View */}
@@ -3500,216 +3566,279 @@ export default function App() {
             </div>
           ) : (
             <div className="space-y-3.5">
-              {/* Results Top Bar & View Mode Switcher (Fixed / Sticky on Scroll) */}
+              {/* Results Top Bar & View Mode Switcher (Minimized Single Line with Rollover Bubbles) */}
               <div 
                 data-testid="results-header-toolbar"
-                className="sticky top-[58px] z-20 bg-[#F8F9FA]/95 dark:bg-[#0b0f17]/95 backdrop-blur-md pt-2 pb-2.5 -mx-1 px-1 sm:px-2 rounded-2xl border-b border-gray-200/80 dark:border-gray-800 transition-colors shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                className="sticky top-[58px] z-20 bg-[#F8F9FA]/95 dark:bg-[#0b0f17]/95 backdrop-blur-md py-1.5 px-2.5 rounded-2xl border-b border-gray-200/80 dark:border-gray-800 transition-colors shadow-2xs flex items-center justify-between gap-2 flex-nowrap"
               >
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-lg font-bold flex items-center gap-2 text-gray-900 dark:text-white">
-                    {viewMode === "compare" ? "Comparison" : "Results"}
-                    <span className="px-2 py-0.5 bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 text-[10px] font-black uppercase rounded-md">
+                <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
+                  <h2 className="text-sm sm:text-base font-bold flex items-center gap-1.5 text-gray-900 dark:text-white whitespace-nowrap shrink-0">
+                    <span>{viewMode === "compare" ? "Comparison" : "Results"}</span>
+                    <span className="px-1.5 py-0.5 bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 text-[10px] font-black uppercase rounded-md">
                       {results.length} Models
                     </span>
                     {supabaseSyncStatus?.status === 'synced' && (
-                      <span 
-                        className="flex items-center gap-1 px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold rounded-md"
-                        title={supabaseSyncStatus.message || "Results saved to Supabase"}
+                      <span
+                        className="relative group/sync-ok inline-flex items-center justify-center w-6 h-6 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 rounded-lg cursor-default"
+                        title={supabaseSyncStatus.message || "Saved to Supabase"}
                       >
-                        <Database className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                        <span className="hidden sm:inline">Saved to Supabase</span>
+                        <Database className="w-3 h-3" />
+                        <span className="opacity-0 pointer-events-none group-hover/sync-ok:opacity-100 transition-opacity absolute left-0 top-full mt-1.5 px-2 py-1 rounded-lg bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 shadow-lg text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap z-50">
+                          {supabaseSyncStatus.message || "Saved to Supabase"}
+                        </span>
                       </span>
                     )}
                     {supabaseSyncStatus?.status === 'syncing' && (
-                      <span 
-                        className="flex items-center gap-1 px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400 text-[10px] font-bold rounded-md"
+                      <span
+                        className="relative group/syncing inline-flex items-center justify-center w-6 h-6 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 rounded-lg"
                         title="Saving results to Supabase..."
                       >
-                        <Loader2 className="w-3 h-3 animate-spin text-indigo-600 dark:text-indigo-400" />
-                        <span className="hidden sm:inline">Saving to Supabase...</span>
+                        <Loader2 className="w-3 h-3 animate-spin" />
                       </span>
                     )}
                     {supabaseSyncStatus?.status === 'error' && (
                       <button
                         type="button"
                         onClick={() => setIsSupabaseModalOpen(true)}
-                        className="flex items-center gap-1 px-2 py-0.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 text-[10px] font-bold rounded-md transition-colors cursor-pointer"
+                        className="relative group/sync-err inline-flex items-center justify-center w-6 h-6 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400 rounded-lg transition-colors cursor-pointer"
                         title={supabaseSyncStatus.message || "Supabase sync failed — click to inspect settings"}
                       >
-                        <AlertCircle className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                        <span className="hidden sm:inline">Supabase Sync Failed</span>
+                        <AlertCircle className="w-3 h-3" />
                       </button>
                     )}
                     {statusCounts.error + statusCounts.pending + statusCounts.idle > 0 && (
-                      <div className="relative group">
+                      <div className="relative group/retry">
                         <button
                           type="button"
                           disabled={isGenerating}
                           data-testid="bulk-retry-menu-btn"
-                          className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer active:scale-95 disabled:opacity-50"
+                          aria-label="Bulk Retry"
+                          className="flex items-center gap-1 h-7 px-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[11px] font-bold transition-all shadow-2xs cursor-pointer active:scale-95 disabled:opacity-50"
                           title="Bulk retry benchmark models by state"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 text-amber-600 dark:text-amber-400 ${isGenerating ? 'animate-spin' : ''}`} />
-                          <span>Bulk Retry</span>
+                          <span className="text-[10px] font-mono">{statusCounts.error + statusCounts.pending + statusCounts.idle}</span>
                         </button>
-                        <div className="absolute right-0 top-full mt-1 w-40 bg-white dark:bg-[#111622] rounded-xl shadow-lg border border-gray-200 dark:border-gray-800 py-1.5 hidden group-hover:block z-50">
-                          {statusCounts.error > 0 && (
-                            <button onClick={() => bulkRetry('error')} className="w-full text-left px-3 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40">Retry Failed ({statusCounts.error})</button>
-                          )}
-                          {statusCounts.pending > 0 && (
-                            <button onClick={() => bulkRetry('pending')} className="w-full text-left px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40">Retry Pending ({statusCounts.pending})</button>
-                          )}
-                          {statusCounts.idle > 0 && (
-                            <button onClick={() => bulkRetry('idle')} className="w-full text-left px-3 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800">Retry Idle ({statusCounts.idle})</button>
-                          )}
+                        <div className="opacity-0 pointer-events-none group-hover/retry:opacity-100 group-hover/retry:pointer-events-auto group-focus-within/retry:opacity-100 group-focus-within/retry:pointer-events-auto transition-opacity duration-150 absolute left-0 top-full pt-1.5 z-50">
+                          <div className="w-40 bg-white dark:bg-[#111622] rounded-xl shadow-lg border border-gray-200 dark:border-gray-800 py-1.5">
+                            {statusCounts.error > 0 && (
+                              <button onClick={() => bulkRetry('error')} className="w-full text-left px-3 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer">Retry Failed ({statusCounts.error})</button>
+                            )}
+                            {statusCounts.pending > 0 && (
+                              <button onClick={() => bulkRetry('pending')} className="w-full text-left px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer">Retry Pending ({statusCounts.pending})</button>
+                            )}
+                            {statusCounts.idle > 0 && (
+                              <button onClick={() => bulkRetry('idle')} className="w-full text-left px-3 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer">Retry Idle ({statusCounts.idle})</button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     )}
                   </h2>
 
-                  {/* View Mode Switcher */}
-                  <div className="flex items-center p-1 bg-gray-100 dark:bg-gray-800 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-300">
+                  {/* 2. View Mode Switcher (Compact Icon + Rollover Bubble) */}
+                  <div className="relative group/viewmode shrink-0">
                     <button
-                      onClick={() => setViewMode("split")}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                        viewMode === "split" 
-                          ? "bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold" 
-                          : "hover:text-gray-900 dark:hover:text-gray-100"
-                      }`}
-                      title="Show both Waterfall Timeline and Response Cards"
+                      type="button"
+                      aria-label="View mode options"
+                      className="h-7 px-2 flex items-center gap-1 bg-gray-100 hover:bg-gray-200/80 dark:bg-gray-800 dark:hover:bg-gray-700 text-indigo-700 dark:text-indigo-400 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                      title={`View Mode: ${viewMode} (hover for options)`}
                     >
-                      <Layers className="w-3.5 h-3.5" />
-                      <span>Split</span>
+                      {viewMode === "split" && <Layers className="w-3.5 h-3.5" />}
+                      {viewMode === "waterfall" && <Activity className="w-3.5 h-3.5" />}
+                      {viewMode === "cards" && <LayoutGrid className="w-3.5 h-3.5" />}
+                      {viewMode === "compare" && <GitCompare className="w-3.5 h-3.5" />}
+                      {viewMode === "graph" && <TrendingUp className="w-3.5 h-3.5" />}
+                      <ChevronDown className="w-3 h-3 opacity-60" />
                     </button>
-                    <button
-                      onClick={() => setViewMode("waterfall")}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                        viewMode === "waterfall" 
-                          ? "bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold" 
-                          : "hover:text-gray-900 dark:hover:text-gray-100"
-                      }`}
-                      title="DevTools Network Table & Waterfall Timeline"
-                    >
-                      <Activity className="w-3.5 h-3.5" />
-                      <span>DevTools Network</span>
-                    </button>
-                    <button
-                      onClick={() => setViewMode("cards")}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                        viewMode === "cards" 
-                          ? "bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold" 
-                          : "hover:text-gray-900 dark:hover:text-gray-100"
-                      }`}
-                      title="Cards View with Embedded DevTools Timing"
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                      <span>Cards</span>
-                    </button>
-                    <button
-                      onClick={() => setViewMode("compare")}
-                      data-testid="view-mode-compare"
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                        viewMode === "compare" 
-                          ? "bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold" 
-                          : "hover:text-gray-900 dark:hover:text-gray-100"
-                      }`}
-                      title="Model Comparison with Token-Level Diff Highlighter"
-                    >
-                      <GitCompare className="w-3.5 h-3.5" />
-                      <span>Comparison</span>
-                    </button>
-                    <button
-                      onClick={() => setViewMode("graph")}
-                      data-testid="view-mode-graph"
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                        viewMode === "graph" 
-                          ? "bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold" 
-                          : "hover:text-gray-900 dark:hover:text-gray-100"
-                      }`}
-                      title="XY Graph of Model Capabilities and Metrics with Mouseover Info"
-                    >
-                      <TrendingUp className="w-3.5 h-3.5" />
-                      <span>XY Graph</span>
-                    </button>
+                    <div className="opacity-0 pointer-events-none group-hover/viewmode:opacity-100 group-hover/viewmode:pointer-events-auto group-focus-within/viewmode:opacity-100 group-focus-within/viewmode:pointer-events-auto transition-opacity duration-150 absolute left-0 top-full pt-1.5 z-50">
+                      <div className="flex flex-col p-1.5 w-44 bg-white dark:bg-[#111622] border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl text-xs font-semibold text-gray-600 dark:text-gray-300 gap-0.5">
+                        <div className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                          View Mode
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("split")}
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer text-left ${
+                            viewMode === "split" 
+                              ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold" 
+                              : "hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100"
+                          }`}
+                          title="Show both Waterfall Timeline and Response Cards"
+                        >
+                          <Layers className="w-3.5 h-3.5 shrink-0" />
+                          <span>Split</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("waterfall")}
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer text-left ${
+                            viewMode === "waterfall" 
+                              ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold" 
+                              : "hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100"
+                          }`}
+                          title="DevTools Network Table & Waterfall Timeline"
+                        >
+                          <Activity className="w-3.5 h-3.5 shrink-0" />
+                          <span>DevTools Network</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("cards")}
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer text-left ${
+                            viewMode === "cards" 
+                              ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold" 
+                              : "hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100"
+                          }`}
+                          title="Cards View with Embedded DevTools Timing"
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                          <span>Cards</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("compare")}
+                          data-testid="view-mode-compare"
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer text-left ${
+                            viewMode === "compare" 
+                              ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold" 
+                              : "hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100"
+                          }`}
+                          title="Model Comparison with Token-Level Diff Highlighter"
+                        >
+                          <GitCompare className="w-3.5 h-3.5 shrink-0" />
+                          <span>Comparison</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode("graph")}
+                          data-testid="view-mode-graph"
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer text-left ${
+                            viewMode === "graph" 
+                              ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold" 
+                              : "hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100"
+                          }`}
+                          title="XY Graph of Model Capabilities and Metrics with Mouseover Info"
+                        >
+                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                          <span>XY Graph</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Filter State Select */}
-                  <div className="flex items-center gap-1.5 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-300">
-                    <span className="text-[10px] uppercase font-bold text-gray-400 dark:text-gray-500 px-1.5 flex items-center gap-1">
-                      <Filter className="w-3 h-3" /> State:
-                    </span>
-                    <select
-                      value={filterStatus}
-                      onChange={(e) => setFilterStatus(e.target.value as any)}
-                      data-testid="filter-state-select"
-                      aria-label="Filter results by state"
-                      className="bg-white dark:bg-[#161c28] text-gray-800 dark:text-gray-200 text-xs font-bold px-2 py-1 rounded-lg border border-gray-200/80 dark:border-gray-700 shadow-2xs focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                  {/* 3. Filter State (Compact Icon + Rollover Bubble) */}
+                  <div className="relative group/filter shrink-0">
+                    <button
+                      type="button"
+                      aria-label="Filter state options"
+                      className={`h-7 px-2 flex items-center gap-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        filterStatus !== 'all'
+                          ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                          : 'bg-gray-100 hover:bg-gray-200/80 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300'
+                      }`}
+                      title={`Filter State: ${filterStatus} (hover for options)`}
                     >
-                      <option value="all">All States ({statusCounts.all})</option>
-                      <option value="success">Success ({statusCounts.success})</option>
-                      <option value="error">Failed ({statusCounts.error})</option>
-                      <option value="pending">Pending ({statusCounts.pending})</option>
-                      <option value="idle">Idle ({statusCounts.idle})</option>
-                    </select>
-                    {filterStatus !== 'all' && (
-                      <button
-                        type="button"
-                        onClick={() => setFilterStatus('all')}
-                        title="Clear state filter"
-                        className="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 rounded-md transition-colors cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
+                      <Filter className="w-3.5 h-3.5" />
+                      {filterStatus !== 'all' && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
+                      )}
+                    </button>
+                    <div className="opacity-0 pointer-events-none group-hover/filter:opacity-100 group-hover/filter:pointer-events-auto group-focus-within/filter:opacity-100 group-focus-within/filter:pointer-events-auto transition-opacity duration-150 absolute left-0 top-full pt-1.5 z-50">
+                      <div className="p-2 w-48 bg-white dark:bg-[#111622] border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl space-y-1.5">
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 flex items-center justify-between">
+                          <span>Filter by State</span>
+                          {filterStatus !== 'all' && (
+                            <button
+                              type="button"
+                              onClick={() => setFilterStatus('all')}
+                              title="Clear state filter"
+                              className="p-0.5 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 rounded cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          value={filterStatus}
+                          onChange={(e) => setFilterStatus(e.target.value as any)}
+                          data-testid="filter-state-select"
+                          aria-label="Filter results by state"
+                          className="w-full bg-gray-50 dark:bg-[#161c28] text-gray-800 dark:text-gray-200 text-xs font-bold px-2 py-1.5 rounded-lg border border-gray-200/80 dark:border-gray-700 shadow-2xs focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                        >
+                          <option value="all">All States ({statusCounts.all})</option>
+                          <option value="success">Success ({statusCounts.success})</option>
+                          <option value="error">Failed ({statusCounts.error})</option>
+                          <option value="pending">Pending ({statusCounts.pending})</option>
+                          <option value="idle">Idle ({statusCounts.idle})</option>
+                        </select>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Quick Sort Controls */}
-                  <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl text-xs font-semibold text-gray-600 dark:text-gray-300">
-                    <span className="text-[10px] uppercase font-bold text-gray-400 dark:text-gray-500 px-1.5">Sort:</span>
+                  {/* 4. Quick Sort Controls (Compact Icon + Rollover Bubble) */}
+                  <div className="relative group/sort shrink-0">
                     <button
                       type="button"
-                      data-testid="quick-sort-time"
-                      onClick={() => handleSortChange('time')}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                        sortField === 'time' ? 'bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold' : 'hover:text-gray-900 dark:hover:text-gray-100'
+                      aria-label="Sort options"
+                      className={`h-7 px-2 flex items-center gap-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        sortField === 'time' || sortField === 'speed' || sortField === 'tokens'
+                          ? 'bg-gray-100 hover:bg-gray-200/80 dark:bg-gray-800 dark:hover:bg-gray-700 text-indigo-700 dark:text-indigo-400'
+                          : 'bg-gray-100 hover:bg-gray-200/80 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300'
                       }`}
-                      title="Sort by Time (fastest duration first)"
+                      title={`Sort: ${sortField} (${sortDirection}) — hover for options`}
                     >
-                      <Clock className="w-3 h-3" />
-                      <span>Time</span>
-                      {sortField === 'time' && (sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-indigo-600 dark:text-indigo-400" /> : <ArrowDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />)}
+                      <ArrowUpDown className="w-3.5 h-3.5" />
+                      {sortDirection === 'asc' ? <ArrowUp className="w-2.5 h-2.5 opacity-70" /> : <ArrowDown className="w-2.5 h-2.5 opacity-70" />}
                     </button>
-                    <button
-                      type="button"
-                      data-testid="quick-sort-speed"
-                      onClick={() => handleSortChange('speed')}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                        sortField === 'speed' ? 'bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold' : 'hover:text-gray-900 dark:hover:text-gray-100'
-                      }`}
-                      title="Sort by Speed (highest tokens/sec first)"
-                    >
-                      <Zap className="w-3 h-3" />
-                      <span>Speed</span>
-                      {sortField === 'speed' && (sortDirection === 'desc' ? <ArrowDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" /> : <ArrowUp className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />)}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="quick-sort-tokens"
-                      onClick={() => handleSortChange('tokens')}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                        sortField === 'tokens' ? 'bg-white dark:bg-[#161c28] text-indigo-700 dark:text-indigo-400 shadow-xs font-bold' : 'hover:text-gray-900 dark:hover:text-gray-100'
-                      }`}
-                      title="Sort by Tokens (highest token count first)"
-                    >
-                      <Hash className="w-3 h-3" />
-                      <span>Tokens</span>
-                      {sortField === 'tokens' && (sortDirection === 'desc' ? <ArrowDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" /> : <ArrowUp className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />)}
-                    </button>
+                    <div className="opacity-0 pointer-events-none group-hover/sort:opacity-100 group-hover/sort:pointer-events-auto group-focus-within/sort:opacity-100 group-focus-within/sort:pointer-events-auto transition-opacity duration-150 absolute left-0 top-full pt-1.5 z-50">
+                      <div className="flex flex-col p-1.5 w-36 bg-white dark:bg-[#111622] border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl text-xs font-semibold text-gray-600 dark:text-gray-300 gap-0.5">
+                        <div className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                          Sort Results
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="quick-sort-time"
+                          onClick={() => handleSortChange('time')}
+                          className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
+                            sortField === 'time' ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold' : 'hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100'
+                          }`}
+                          title="Sort by Time (fastest duration first)"
+                        >
+                          <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" />Time</span>
+                          {sortField === 'time' && (sortDirection === 'asc' ? <ArrowUp className="w-3 h-3 text-indigo-600 dark:text-indigo-400" /> : <ArrowDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />)}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="quick-sort-speed"
+                          onClick={() => handleSortChange('speed')}
+                          className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
+                            sortField === 'speed' ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold' : 'hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100'
+                          }`}
+                          title="Sort by Speed (highest tokens/sec first)"
+                        >
+                          <span className="flex items-center gap-1.5"><Zap className="w-3.5 h-3.5" />Speed</span>
+                          {sortField === 'speed' && (sortDirection === 'desc' ? <ArrowDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" /> : <ArrowUp className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />)}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="quick-sort-tokens"
+                          onClick={() => handleSortChange('tokens')}
+                          className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
+                            sortField === 'tokens' ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-bold' : 'hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100'
+                          }`}
+                          title="Sort by Tokens (highest token count first)"
+                        >
+                          <span className="flex items-center gap-1.5"><Hash className="w-3.5 h-3.5" />Tokens</span>
+                          {sortField === 'tokens' && (sortDirection === 'desc' ? <ArrowDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" /> : <ArrowUp className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />)}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  {/* Anchor link to fastest model's result */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Anchor link to fastest model's result (Compact Pill + Rollover Detail) */}
                   {fastestResult && (
                     <a
                       href={`#${fastestResult.id}`}
@@ -3725,24 +3854,38 @@ export default function App() {
                           if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
                         }, 100);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 hover:border-emerald-300 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-bold transition-all shadow-2xs group cursor-pointer"
-                      title={`Jump to fastest result: ${fastestResult.modelName}`}
+                      className="inline-flex items-center gap-1 h-7 px-2 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 hover:border-emerald-300 text-emerald-800 dark:text-emerald-300 rounded-lg text-[11px] font-bold transition-all shadow-2xs group cursor-pointer max-w-[170px] sm:max-w-[230px]"
+                      title={`Jump to fastest result: ${fastestResult.modelName} (${((fastestResult.metrics?.durationMs || 0) / 1000).toFixed(2)}s)`}
                     >
-                      <Zap className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 fill-emerald-500/20 group-hover:scale-110 transition-transform" />
-                      <span>Fastest: <span className="font-mono underline decoration-emerald-400 underline-offset-2">{fastestResult.modelName}</span> ({((fastestResult.metrics?.durationMs || 0) / 1000).toFixed(2)}s)</span>
-                      <ArrowDown className="w-3 h-3 text-emerald-600 dark:text-emerald-400 opacity-60 group-hover:opacity-100 group-hover:translate-y-0.5 transition-all" />
+                      <Zap className="w-3 h-3 text-emerald-600 dark:text-emerald-400 fill-emerald-500/20 shrink-0 group-hover:scale-110 transition-transform" />
+                      <span className="truncate">
+                        Fastest: <span className="font-mono underline decoration-emerald-400 underline-offset-2">{fastestResult.modelName}</span> ({((fastestResult.metrics?.durationMs || 0) / 1000).toFixed(2)}s)
+                      </span>
                     </a>
                   )}
 
-                  <div className="hidden md:flex items-center gap-4 text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
-                    <div className="flex items-center gap-1.5">
-                      <div className="w-2 h-2 rounded-full bg-gray-200 dark:bg-gray-700" /> Idle
+                  {/* Compact Legend Dots + Rollover Tooltip */}
+                  <div className="relative group/legend hidden sm:block">
+                    <div className="h-7 px-2 rounded-lg bg-gray-100/80 dark:bg-gray-800/80 flex items-center gap-1.5 cursor-default">
+                      <div className="w-2 h-2 rounded-full bg-gray-300 dark:bg-gray-600" />
+                      <div className="w-2 h-2 rounded-full bg-amber-400" />
+                      <div className="w-2 h-2 rounded-full bg-emerald-400" />
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <div className="w-2 h-2 rounded-full bg-amber-400" /> Pending
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <div className="w-2 h-2 rounded-full bg-emerald-400" /> Success
+                    <div className="opacity-0 pointer-events-none group-hover/legend:opacity-100 transition-opacity duration-150 absolute right-0 top-full pt-1.5 z-50">
+                      <div className="p-2 w-36 bg-white dark:bg-[#111622] border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-gray-300 dark:bg-gray-600" />Idle</span>
+                          <span className="font-mono">{statusCounts.idle}</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber-400" />Pending</span>
+                          <span className="font-mono">{statusCounts.pending}</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400" />Success</span>
+                          <span className="font-mono">{statusCounts.success}</span>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -4373,47 +4516,112 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-gray-100 overflow-hidden"
+              className="relative w-full max-w-md bg-white dark:bg-[#111622] rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden"
             >
-              <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-white sticky top-0 z-10">
+              <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between bg-white dark:bg-[#111622] sticky top-0 z-10">
                 <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 bg-indigo-50 rounded-lg flex items-center justify-center">
-                    <List className="w-4 h-4 text-indigo-600" />
+                  <div className="w-8 h-8 bg-indigo-50 dark:bg-indigo-950/60 rounded-lg flex items-center justify-center">
+                    <List className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                   </div>
-                  <h3 className="font-bold text-gray-900">Select Models</h3>
+                  <h3 className="font-bold text-gray-900 dark:text-gray-100">Select Models</h3>
                 </div>
                 <button 
                   onClick={() => setShowModelSelector(false)}
-                  className="p-2 hover:bg-gray-100 rounded-full text-gray-400 transition-colors"
+                  aria-label="Close Select Models"
+                  className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-6 space-y-4">
+              <div className="p-6 space-y-3.5">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                   <input 
                     type="text" 
                     value={modelSearch}
-                    onChange={(e) => setModelSearch(e.target.value)}
+                    onChange={(e) => {
+                      setModelSearch(e.target.value);
+                      if (modelSelectorListRef.current) {
+                        modelSelectorListRef.current.scrollTop = 0;
+                      }
+                    }}
                     placeholder="Filter models..."
-                    className="w-full pl-10 pr-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all"
+                    aria-label="Filter models"
+                    data-testid="model-selector-search-input"
+                    className="w-full pl-10 pr-9 py-2.5 bg-gray-50 dark:bg-[#0b0f17] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all"
                     autoFocus
                   />
+                  {modelSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModelSearch("");
+                        if (modelSelectorListRef.current) {
+                          modelSelectorListRef.current.scrollTop = 0;
+                        }
+                      }}
+                      aria-label="Clear model filter"
+                      data-testid="clear-model-filter-btn"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-200/70 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Filter Mode Chips (All / Selected / Unselected) & Visual Match Indicator */}
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-0.5 rounded-lg">
+                    {(['all', 'selected', 'unselected'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        data-testid={`model-filter-mode-${mode}`}
+                        onClick={() => {
+                          setModelFilterMode(mode);
+                          if (modelSelectorListRef.current) {
+                            modelSelectorListRef.current.scrollTop = 0;
+                          }
+                        }}
+                        className={`px-2 py-0.5 rounded-md font-bold capitalize transition-colors cursor-pointer ${
+                          modelFilterMode === mode
+                            ? 'bg-white dark:bg-[#161c28] text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                            : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                  {(modelSearch.trim() || modelFilterMode !== 'all') && (
+                    <span
+                      data-testid="model-filter-active-badge"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-semibold truncate max-w-[190px]"
+                    >
+                      <Filter className="w-2.5 h-2.5 shrink-0" />
+                      <span className="truncate">
+                        {modelSearch.trim() ? `"${modelSearch.trim()}"` : modelFilterMode}
+                      </span>
+                    </span>
+                  )}
                 </div>
 
                 {/* Bulk Select Actions & Counter */}
                 <div className="flex items-center justify-between py-1 text-xs">
-                  <div className="text-gray-500 font-medium">
+                  <div className="text-gray-500 dark:text-gray-400 font-medium" data-testid="model-selector-count">
                     {(() => {
-                      const currentSelected = new Set(modelList.split("\n").map(m => m.trim()).filter(Boolean));
-                      const filtered = availableModels.filter(m => m.toLowerCase().includes(modelSearch.toLowerCase()));
+                      const currentSelected = new Set<string>(modelList.split("\n").map(m => m.trim()).filter(Boolean));
+                      const filtered = getFilteredAvailableModels(modelSearch, modelFilterMode, currentSelected);
                       const selectedCount = filtered.filter(m => currentSelected.has(m)).length;
                       return (
                         <span>
-                          <strong className="text-gray-900 font-bold">{selectedCount}</strong> of {filtered.length} selected
-                          {modelSearch && <span className="text-gray-400 ml-1">(filtered)</span>}
+                          <strong className="text-gray-900 dark:text-gray-100 font-bold">{selectedCount}</strong> of {filtered.length} selected
+                          {(modelSearch.trim() || modelFilterMode !== 'all') && (
+                            <span className="text-indigo-500 dark:text-indigo-400 ml-1 font-semibold">
+                              (of {availableModels.length} total)
+                            </span>
+                          )}
                         </span>
                       );
                     })()}
@@ -4422,7 +4630,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={selectAllModels}
-                      className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer text-xs"
+                      className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer text-xs"
                       title="Select all models matching current filter"
                     >
                       <CheckSquare className="w-3.5 h-3.5" />
@@ -4431,18 +4639,18 @@ export default function App() {
                     <button
                       type="button"
                       onClick={unselectAllModels}
-                      className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer text-xs"
+                      className="px-2.5 py-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer text-xs"
                       title="Unselect all models matching current filter"
                     >
                       <Square className="w-3.5 h-3.5" />
                       Unselect All
                     </button>
-                    <div className="flex items-center bg-gray-100 rounded-lg p-0.5" title="Sort ordering">
+                    <div className="flex items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-0.5" title="Sort ordering">
                       <button
                         type="button"
                         onClick={() => sortModelList('asc')}
                         className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                          modelSortOrder === 'asc' ? 'bg-white text-indigo-600 shadow-2xs font-bold' : 'text-gray-500 hover:text-indigo-600'
+                          modelSortOrder === 'asc' ? 'bg-white dark:bg-[#161c28] text-indigo-600 dark:text-indigo-400 shadow-2xs font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400'
                         }`}
                         title="Sort models A-Z (Ascending)"
                         aria-label="Sort models A to Z"
@@ -4453,7 +4661,7 @@ export default function App() {
                         type="button"
                         onClick={() => sortModelList('desc')}
                         className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                          modelSortOrder === 'desc' ? 'bg-white text-indigo-600 shadow-2xs font-bold' : 'text-gray-500 hover:text-indigo-600'
+                          modelSortOrder === 'desc' ? 'bg-white dark:bg-[#161c28] text-indigo-600 dark:text-indigo-400 shadow-2xs font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400'
                         }`}
                         title="Sort models Z-A (Descending)"
                         aria-label="Sort models Z to A"
@@ -4464,7 +4672,7 @@ export default function App() {
                         type="button"
                         onClick={shuffleModelList}
                         className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                          modelSortOrder === 'random' ? 'bg-white text-indigo-600 shadow-2xs font-bold' : 'text-gray-500 hover:text-indigo-600'
+                          modelSortOrder === 'random' ? 'bg-white dark:bg-[#161c28] text-indigo-600 dark:text-indigo-400 shadow-2xs font-bold' : 'text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400'
                         }`}
                         title="Random Order (Shuffle models)"
                         aria-label="Random Order"
@@ -4475,14 +4683,18 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
+                <div
+                  ref={modelSelectorListRef}
+                  data-testid="model-selector-list"
+                  className="max-h-[300px] overflow-y-auto pr-2 custom-scrollbar"
+                >
                   {(() => {
-                    const filtered = availableModels.filter(m => m.toLowerCase().includes(modelSearch.toLowerCase()));
-                    const currentSelected = new Set(modelList.split("\n").map(m => m.trim()).filter(Boolean));
+                    const currentSelected = new Set<string>(modelList.split("\n").map(m => m.trim()).filter(Boolean));
+                    const filtered = getFilteredAvailableModels(modelSearch, modelFilterMode, currentSelected);
 
                     if (availableModels.length === 0) {
                       return (
-                        <div className="py-12 text-center text-gray-400">
+                        <div className="py-12 text-center text-gray-400 dark:text-gray-500">
                           <p className="text-sm">No models found</p>
                         </div>
                       );
@@ -4490,8 +4702,20 @@ export default function App() {
 
                     if (filtered.length === 0) {
                       return (
-                        <div className="py-8 text-center text-gray-400">
-                          <p className="text-sm">No models match "{modelSearch}"</p>
+                        <div className="py-8 text-center text-gray-400 dark:text-gray-500 space-y-2">
+                          <p className="text-sm">
+                            No models match {modelSearch.trim() ? `"${modelSearch.trim()}"` : `filter "${modelFilterMode}"`}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModelSearch("");
+                              setModelFilterMode("all");
+                            }}
+                            className="px-3 py-1 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 rounded-lg text-xs font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                          >
+                            Reset Filter
+                          </button>
                         </div>
                       );
                     }
@@ -4506,15 +4730,15 @@ export default function App() {
                           onClick={() => toggleModel(model)}
                           className={`w-full flex items-center justify-between p-3 mb-2 rounded-xl border transition-all text-left group cursor-pointer ${
                             isSelected 
-                              ? 'bg-indigo-50/90 border-indigo-200 text-indigo-900 shadow-xs' 
-                              : 'bg-white border-gray-100 hover:border-indigo-200 hover:bg-gray-50/80 text-gray-700'
+                              ? 'bg-indigo-50/90 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-700 text-indigo-900 dark:text-indigo-100 shadow-xs' 
+                              : 'bg-white dark:bg-[#0b0f17] border-gray-100 dark:border-gray-800 hover:border-indigo-200 dark:hover:border-indigo-700 hover:bg-gray-50/80 dark:hover:bg-gray-800/60 text-gray-700 dark:text-gray-200'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                            <div className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
+                            <div className={`w-4 h-4 rounded flex items-center justify-center border transition-colors shrink-0 ${
                               isSelected 
                                 ? 'bg-indigo-600 border-indigo-600 text-white' 
-                                : 'border-gray-300 bg-white group-hover:border-indigo-400'
+                                : 'border-gray-300 dark:border-gray-600 bg-white dark:bg-[#161c28] group-hover:border-indigo-400'
                             }`}>
                               {isSelected ? (
                                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -4522,12 +4746,14 @@ export default function App() {
                                 <Plus className="w-3 h-3 text-transparent group-hover:text-indigo-400" />
                               )}
                             </div>
-                            <span className="text-sm font-mono truncate">{model}</span>
+                            <span className="text-sm font-mono truncate">
+                              {renderHighlightedModelName(model, modelSearch)}
+                            </span>
                           </div>
-                          <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded transition-colors ${
+                          <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded transition-colors shrink-0 ${
                             isSelected 
-                              ? 'bg-indigo-200/70 text-indigo-800' 
-                              : 'text-gray-400 group-hover:text-indigo-600'
+                              ? 'bg-indigo-200/70 dark:bg-indigo-800/70 text-indigo-800 dark:text-indigo-100' 
+                              : 'text-gray-400 dark:text-gray-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
                           }`}>
                             {isSelected ? 'Selected' : 'Add'}
                           </span>
@@ -4538,10 +4764,10 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-end">
+              <div className="px-6 py-4 bg-gray-50 dark:bg-[#0b0f17] border-t border-gray-100 dark:border-gray-800 flex justify-end">
                 <button 
                   onClick={() => setShowModelSelector(false)}
-                  className="px-6 py-2 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-100"
+                  className="px-6 py-2 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-100 dark:shadow-none cursor-pointer"
                 >
                   Done
                 </button>

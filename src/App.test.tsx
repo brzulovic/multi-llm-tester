@@ -272,6 +272,22 @@ describe("LLM Multi-Tester App", () => {
     fireEvent.click(selectAllBtn);
     expect(newLlamaRow).toHaveTextContent("Selected");
     expect(freeRow).toHaveTextContent("Selected");
+
+    // Filter models visually
+    const filterInput = screen.getByTestId("model-selector-search-input") as HTMLInputElement;
+    fireEvent.change(filterInput, { target: { value: "llama" } });
+    expect(screen.getByTestId("model-filter-active-badge")).toHaveTextContent('"llama"');
+    expect(screen.getByTestId("model-selector-count")).toHaveTextContent("1 of 1 selected");
+    expect(screen.queryByTestId("model-toggle-free")).not.toBeInTheDocument();
+    const filteredLlamaRow = screen.getByTestId("model-toggle-new-llama-3");
+    const markEl = filteredLlamaRow.querySelector("mark");
+    expect(markEl).toBeInTheDocument();
+    expect(markEl).toHaveTextContent("llama");
+
+    // Clear filter restores all rows
+    fireEvent.click(screen.getByTestId("clear-model-filter-btn"));
+    expect(screen.getByTestId("model-toggle-free")).toBeInTheDocument();
+    expect(screen.getByTestId("model-selector-count")).toHaveTextContent("3 of 3 selected");
   });
 
   it("shuffles the model list order when Random Order is clicked", async () => {
@@ -1505,7 +1521,26 @@ describe("LLM Multi-Tester App", () => {
     fireEvent.click(supaBtn);
     expect(screen.getByText("Supabase Database Setup")).toBeInTheDocument();
   });
+
+  it("keeps Generate button visible outside the Prompt container even when Prompt is collapsed", async () => {
+    render(<App />);
+
+    const promptSection = document.getElementById("section-prompt");
+    const generateBtn = screen.getByTestId("sidebar-generate-btn");
+    expect(promptSection).not.toBeNull();
+    expect(promptSection!.contains(generateBtn)).toBe(false);
+    expect(generateBtn).toBeVisible();
+
+    // Collapse Prompt section
+    const promptToggle = screen.getByTestId("prompt-section-toggle-btn");
+    fireEvent.click(promptToggle);
+
+    await waitFor(() => {
+      expect(screen.queryByPlaceholderText("Enter your prompt here...")).not.toBeInTheDocument();
+    });
+
+    // Generate button remains rendered and visible outside #section-prompt
+    expect(screen.getByTestId("sidebar-generate-btn")).toBeVisible();
+    expect(screen.getByTestId("sidebar-clear-results-btn")).toBeVisible();
+  });
 });
-
-
-
