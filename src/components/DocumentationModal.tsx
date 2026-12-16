@@ -35,34 +35,39 @@ A developer-first, high-precision benchmarking and comparison suite for Large La
 
 ## 🚀 Key Capabilities
 
-### 1. Multi-Model Execution & Real-Time Benchmarking
+### 1. Multi-Model Execution, Live Cancellation & Real-Time Benchmarking
 - **Sequential or Parallel Dispatch**: Test multiple models consecutively or run concurrent queries with configurable parallel worker limits (1–10 threads).
+- **Always-Visible Action Bar with Red Stop Control**: Sticky Generate, red Stop, and Clear Results bar outside the Prompt card; clicking Stop aborts in-flight HTTP/SSE streams immediately via \`AbortController\`.
 - **Server-Sent Events (SSE) Streaming**: Low-latency token streaming that prevents 50-second idle gateway disconnects while measuring true Time-To-First-Byte (TTFB) and real-time generation velocity (tokens/sec).
 - **Fastest Model Anchor & Highlight**: One-click navigation to the fastest responding model in any run.
 
-### 2. Custom System Prompt Injection
-- **Model-Specific Targeting**: Inject custom system directives (e.g., expert persona, structured JSON schemas, concise guidelines) into the payload for select models or globally across all models.
-- **Preset System Personas**: Quick-select options for "Concise Expert", "Deep Analyst", and "Code Architect".
-- **Visual Status Badges**: Visual indicators on cards, waterfall rows, and XY graphs indicating whether a custom system prompt was injected.
+### 2. Formatted Markdown Output & Multi-Mode Result Viewer
+- **Formatted (Markdown)**: Renders headings, bold/italic/strikethrough, GFM tables, lists/task lists, fenced code blocks with copy, blockquotes, and sanitized links.
+- **Raw / .MD / HTML Sandbox / TTS Audio**: Switch cleanly between raw output, markdown source, sandboxed HTML preview, and TTS audio playback.
 
-### 3. Interactive XY Capability & Benchmark Graph
-- **Dynamic Axis Metrics**: Plot any model benchmark pairing—Latency (ms/s), Generation Speed (tok/s), Total Tokens, Completion Tokens, or TTFB.
-- **Mouseover Capabilities Card**: Hover over any model node on the chart to inspect context windows, modalities, parameter sizes, architecture, and live run telemetry.
+### 3. Custom System Prompt Injection & Web Search Grounding
+- **Web Search & Grounding**: Toggleable web search (\`Off\`, \`Google Grounding\`, \`DuckDuckGo\`, \`Tavily AI\`) with 5 Internet & Web Search prompt presets.
+- **Model-Specific Targeting**: Inject custom system directives into the payload for select models or globally across all models.
 
-### 4. Chrome DevTools-Grade Network Waterfall
+### 4. Interactive XY Capability & Benchmark Graph
+- **Dynamic Axis Metrics**: Plot Latency (ms/s), Generation Speed (tok/s), Total Tokens, Completion Tokens, or TTFB.
+- **Mouseover Capabilities Card**: Inspect context windows, modalities, parameter sizes, architecture, and live run telemetry.
+
+### 5. Chrome DevTools-Grade Network Waterfall & Single-Line Results Toolbar
+- **Compact Toolbar**: Single-line \`Results [X Models]\` bar with rollover popovers for View Mode, Status Filter, Sort, Bulk Retry, and Legend.
 - **Sub-Millisecond Timing Breakdown**: Queueing / Stagger Delay, Request Sent, Waiting (TTFB), and Content Download streaming time.
-- **Sortable Columns & State Filtering**: Sort by Name, State, Time, Speed, or Tokens; filter results by State.
 
-### 5. Token-Level Model Comparison & Diff Viewer
+### 6. Token-Level Model Comparison & Diff Viewer
 - Side-by-side or unified view with token-by-token diff highlighting and similarity metrics.
 
-### 6. Themes & Supabase Cloud Sync
+### 7. Themes, Header Table & History Import/Export
 - Full support for Light, Dark, Sepia Light, Sepia Dark, and Greenish Sepia.
-- Optional automatic persistence to Supabase PostgreSQL and offline CSV/JSON history export.`;
+- Two-way synced Header Table editor with \`LITELLM_PROXY_API_KEY\` Verify support.
+- Dedicated Import Dialog supporting file upload, drag-and-drop JSON, and direct JSON pasting, plus Supabase sync and CSV/JSON export.`;
 
 export const REFERENCE_CONTENT = `# LLM Multi-Tester API & Protocol Reference
 
-This document details the REST API endpoints, JSON payload structures, Server-Sent Events (SSE) streaming protocols, and metrics schemas utilized by the LLM Multi-Tester workbench.
+This document details the REST API endpoints, JSON payload structures, Server-Sent Events (SSE) streaming protocols, request cancellation, and metrics schemas utilized by the LLM Multi-Tester workbench.
 
 ---
 
@@ -70,7 +75,8 @@ This document details the REST API endpoints, JSON payload structures, Server-Se
 
 | Endpoint | Method | Description |
 | :--- | :---: | :--- |
-| \`/v1/chat/completions\` | \`POST\` | Primary conversational inference endpoint supporting messages, streaming, and usage metrics. |
+| \`/v1/chat/completions\` | \`POST\` | Primary conversational inference endpoint supporting messages, streaming, web search options, and usage metrics. |
+| \`/v1/responses\` | \`POST\` | OpenAI Responses API endpoint format. |
 | \`/v1/models\` | \`GET\` | Discovery endpoint returning available models from the target proxy or engine. |
 | \`/v1/completions\` | \`POST\` | Legacy text completion endpoint for older generation models. |
 
@@ -84,7 +90,7 @@ Content-Type: application/json
 X-Request-Timeout: 300
 Request-Timeout: 300
 Authorization: Bearer <API_KEY> (Optional / Gateway dependent)
-x-litellm-api-key: Bearer <KEY> (Optional / LiteLLM proxy)
+x-litellm-api-key: Bearer <LITELLM_PROXY_API_KEY> (Optional / Prepended via Verify)
 \`\`\`
 
 ### Request Body Schema
@@ -106,21 +112,31 @@ x-litellm-api-key: Bearer <KEY> (Optional / LiteLLM proxy)
     "include_usage": true
   },
   "timeout": 300,
-  "request_timeout": 300
+  "request_timeout": 300,
+  "web_search": true,
+  "search_provider": "grounding",
+  "grounding": true
 }
 \`\`\`
 
 ### Parameter Definitions
-- **\`model\`** *(string, required)*: Identifier of the target model (e.g. \`gpt-4o\`, \`claude-3-5-sonnet\`, \`deepseek-r1\`, \`myGemma3\`).
+- **\`model\`** *(string, required)*: Identifier of the target model (e.g. \`gpt-4o\`, \`claude-3-5-sonnet\`, \`deepseek-r1\`, \`free\`).
 - **\`messages\`** *(array, required)*: Array of message objects with \`role\` (\`system\`, \`user\`, or \`assistant\`) and \`content\` *(string)*.
   - When **Custom System Prompt** is enabled for this model, a \`{ "role": "system", "content": "..." }\` message is prepended to the array.
 - **\`stream\`** *(boolean, optional, default: \`true\`)*: When enabled, response is delivered incrementally via Server-Sent Events (SSE).
 - **\`stream_options.include_usage\`** *(boolean, optional)*: Instructs the engine to include token consumption statistics in the final SSE chunk.
-- **\`timeout\` / \`request_timeout\`** *(number, optional)*: Timeout window in seconds sent to LiteLLM/vLLM proxies to prevent prematue gateway aborts.
+- **\`timeout\` / \`request_timeout\`** *(number, optional)*: Timeout window in seconds sent to LiteLLM/vLLM proxies to prevent premature gateway aborts.
+- **\`web_search\` / \`search_provider\` / \`grounding\`** *(optional)*: Sent when Web Search mode is active.
 
 ---
 
-## ⚡ 3. Server-Sent Events (SSE) Protocol
+## 🛑 3. Request Cancellation (\`AbortController\`)
+- Every model request attaches an \`AbortController.signal\` to \`fetch()\`.
+- Clicking the red **Stop** button immediately aborts active requests and halts pending queues, marking stopped items cleanly with status \`Stopped\` (\`499\`) without misclassifying them as timeouts.
+
+---
+
+## ⚡ 4. Server-Sent Events (SSE) Protocol
 
 When \`stream: true\`, the gateway emits chunked text events:
 

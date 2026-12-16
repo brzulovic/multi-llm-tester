@@ -1543,4 +1543,121 @@ describe("LLM Multi-Tester App", () => {
     expect(screen.getByTestId("sidebar-generate-btn")).toBeVisible();
     expect(screen.getByTestId("sidebar-clear-results-btn")).toBeVisible();
   });
+
+  it("renders a red Stop button near Generate and aborts in-flight generation when clicked", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const mockFetch = vi.fn().mockImplementation((_url: string, opts?: RequestInit) => {
+      capturedSignal = opts?.signal ?? undefined;
+      return new Promise((_resolve, reject) => {
+        if (opts?.signal) {
+          opts.signal.addEventListener("abort", () => {
+            reject(opts.signal?.reason || new DOMException("The operation was aborted.", "AbortError"));
+          });
+        }
+      });
+    });
+    (global as any).fetch = mockFetch;
+
+    render(<App />);
+
+    const stopBtn = screen.getByTestId("sidebar-stop-btn");
+    const headerStopBtn = screen.getByTestId("header-stop-btn");
+    expect(stopBtn).toBeInTheDocument();
+    expect(stopBtn).toHaveClass("bg-red-600");
+    expect(stopBtn).toBeDisabled();
+    expect(headerStopBtn).toBeDisabled();
+
+    // Start generation
+    fireEvent.click(screen.getByTestId("sidebar-generate-btn"));
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalled();
+      expect(stopBtn).not.toBeDisabled();
+    });
+
+    // Click Stop button
+    fireEvent.click(stopBtn);
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(await screen.findByText("Stopped by user")).toBeInTheDocument();
+    expect(screen.queryByText(/Timeout \(50s\+\)/i)).not.toBeInTheDocument();
+    expect(stopBtn).toBeDisabled();
+  });
+
+  it("renders Markdown elements in Formatted view and keeps raw syntax in .MD mode", async () => {
+    const markdownOutput = [
+      "# Benchmark Summary",
+      "",
+      "This includes **bold insight** and `inline_metric`.",
+      "",
+      "- Fast latency",
+      "- Clear output",
+      "",
+      "| Model | Score |",
+      "| :--- | :--- |",
+      "| free | 99 |",
+    ].join("\n");
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: () => Promise.resolve({
+        choices: [{ message: { content: markdownOutput } }],
+        usage: { prompt_tokens: 10, completion_tokens: 30, total_tokens: 40 },
+      }),
+    });
+    (global as any).fetch = mockFetch;
+
+    render(<App />);
+
+    fireEvent.click(screen.getByTestId("sidebar-generate-btn"));
+
+    // Heading, strong, code, list, and table should be rendered as real HTML elements in Formatted view
+    expect(await screen.findByRole("heading", { level: 1, name: "Benchmark Summary" })).toBeInTheDocument();
+    expect(screen.getByText("bold insight").tagName.toLowerCase()).toBe("strong");
+    expect(screen.getByText("inline_metric").tagName.toLowerCase()).toBe("code");
+    expect(screen.getByText("Fast latency").closest("li")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "99" })).toBeInTheDocument();
+
+    // Switching to .MD displays raw markdown source
+    fireEvent.click(screen.getByRole("button", { name: ".MD" }));
+    expect(screen.getByText("markdown (.md)")).toBeInTheDocument();
+  });
+
+  it("opens the Import dialog when clicking Import and imports pasted JSON history", async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByTestId("tab-history"));
+
+    const importBtn = screen.getByTestId("import-json-btn");
+    fireEvent.click(importBtn);
+
+    const dialog = await screen.findByTestId("import-history-modal");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByTestId("modal-choose-file-label")).toBeInTheDocument();
+
+    const jsonTextarea = screen.getByTestId("import-json-textarea") as HTMLTextAreaElement;
+    const payload = [
+      {
+        id: "hist-modal-99",
+        timestamp: Date.now(),
+        prompt: "Imported via dialog prompt",
+        endpoint: "http://localhost:4100/v1/chat/completions",
+        results: [
+          { id: "r-99", modelName: "free", status: "success", output: "Modal imported response" },
+        ],
+      },
+    ];
+    fireEvent.change(jsonTextarea, { target: { value: JSON.stringify(payload) } });
+    fireEvent.click(screen.getByTestId("confirm-import-json-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("import-history-modal")).not.toBeInTheDocument();
+    });
+
+    expect(await screen.findByText("Imported via dialog prompt")).toBeInTheDocument();
+    expect(screen.getByText(/Imported 1 history session/i)).toBeInTheDocument();
+  });
 });
+

@@ -78,6 +78,8 @@ import { ModelComparisonView } from "./components/ModelComparisonView";
 import { ModelXYGraph } from "./components/ModelXYGraph";
 import { DocumentationModal } from "./components/DocumentationModal";
 import { SystemPromptModal } from "./components/SystemPromptModal";
+import { MarkdownRenderer } from "./components/MarkdownRenderer";
+import { ImportHistoryModal } from "./components/ImportHistoryModal";
 import { COMMON_TEST_PROMPTS, NERDY_KINGS_PROMPTS, CLASSIC_TEST_PROMPTS, HTMLGAMES_TEST_PROMPTS, INTERNET_TEST_PROMPTS } from "./data/prompts";
 import { convertHistoryToCSV, downloadCSV } from "./lib/csvExport";
 import {
@@ -393,9 +395,12 @@ export default function App() {
   }, [sidebarWidth]);
 
   const [importStatus, setImportStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
   const historyFileInputRef = useRef<HTMLInputElement>(null);
   const sessionStartTimeRef = useRef<number>(0);
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+  const isCancelledRef = useRef<boolean>(false);
 
   // Custom System Prompt configuration & model-specific injection
   const [customSystemPrompt, setCustomSystemPrompt] = useState<string>(
@@ -826,7 +831,8 @@ export default function App() {
     });
   };
 
-  const handleProcessImportedText = (text: string) => {
+  const handleProcessImportedText = (text: string): boolean => {
+    let didSucceed = false;
     try {
       const imported = JSON.parse(text);
       let replacedEndpoint = false;
@@ -853,7 +859,7 @@ export default function App() {
       if (Array.isArray(imported)) {
         if (imported.length === 0) {
           setImportStatus({ type: 'error', message: "The imported JSON array is empty." });
-          return;
+          return false;
         }
 
         // If the first session item has endpoint / headers, replace with new values
@@ -868,6 +874,7 @@ export default function App() {
             type: 'success', 
             message: `Imported ${imported.length} history session${imported.length === 1 ? '' : 's'}${replacedItems ? ` and replaced ${replacedItems} with new values!` : '!'}` 
           });
+          didSucceed = true;
         } else if (imported[0].modelName) {
           // Array of ModelResult
           const newEntry: HistoryEntry = {
@@ -886,9 +893,11 @@ export default function App() {
           };
           setHistory(prev => [newEntry, ...prev].slice(0, 100));
           setImportStatus({ type: 'success', message: "Imported benchmark results as a new history session!" });
+          didSucceed = true;
         } else {
           setHistory(prev => [...imported, ...prev].slice(0, 100));
           setImportStatus({ type: 'success', message: `Imported ${imported.length} items to history!` });
+          didSucceed = true;
         }
       } else if (imported && typeof imported === 'object') {
         // Extract and replace endpoint and customHeaders from imported object
@@ -902,6 +911,7 @@ export default function App() {
             type: 'success', 
             message: `Imported ${imported.history.length} history session${imported.history.length === 1 ? '' : 's'}${replacedItems ? ` and replaced ${replacedItems} with new values!` : '!'}` 
           });
+          didSucceed = true;
         } else if (imported.results || imported.prompt) {
           const entry: HistoryEntry = {
             id: imported.id || `imported-${Date.now()}`,
@@ -923,12 +933,14 @@ export default function App() {
             type: 'success', 
             message: `History session imported successfully${replacedItems ? ` (replaced ${replacedItems})` : ''}!` 
           });
+          didSucceed = true;
         } else if (replacedEndpoint || replacedHeaders) {
           const replacedItems = [replacedEndpoint && "API endpoint", replacedHeaders && "headers"].filter(Boolean).join(" & ");
           setImportStatus({ 
             type: 'success', 
             message: `Replaced ${replacedItems} with new imported values!` 
           });
+          didSucceed = true;
         } else {
           throw new Error("Unrecognized JSON format. Expected history session data.");
         }
@@ -937,10 +949,12 @@ export default function App() {
       }
     } catch (err: any) {
       setImportStatus({ type: 'error', message: `Failed to import: ${err?.message || "Invalid JSON"}` });
+      didSucceed = false;
     }
     setTimeout(() => {
       setImportStatus(null);
     }, 4500);
+    return didSucceed;
   };
 
   const handleFileUpload = (file: File) => {
@@ -1042,6 +1056,8 @@ export default function App() {
 
     if (models.length === 0) return;
 
+    isCancelledRef.current = false;
+    activeControllersRef.current.clear();
     setIsGenerating(true);
     sessionStartTimeRef.current = performance.now();
     const initialResults: ModelResult[] = models.map((model, index) => {
@@ -1062,19 +1078,15 @@ export default function App() {
 
     setResults(initialResults);
 
-    if (isParallel) {
-      await runParallel(initialResults);
-    } else {
-      await runSequential(initialResults);
+    try {
+      if (isParallel) {
+        await runParallel(initialResults);
+      } else {
+        await runSequential(initialResults);
+      }
+    } finally {
+      setIsGenerating(false);
     }
-
-    setIsGenerating(false);
-
-    // Save to history after generation is complete
-    // We need to get the latest results state, but since we're in an async function
-    // that updates state multiple times, we'll use a functional update or a ref
-    // For simplicity here, we'll capture the results after a short delay or 
-    // better, use a separate effect to detect completion.
   };
 
   // Effect to save to history when generation finishes
@@ -1189,8 +1201,36 @@ export default function App() {
     }
   }, [isGenerating]);
 
+  const stopGeneration = () => {
+    isCancelledRef.current = true;
+    activeControllersRef.current.forEach((ctrl) => {
+      try {
+        ctrl.abort(new Error("Stopped by user"));
+      } catch {
+        ctrl.abort();
+      }
+    });
+    activeControllersRef.current.clear();
+    setIsGenerating(false);
+    setResults((prev) =>
+      prev.map((r) =>
+        r.status === "pending" || r.status === "idle"
+          ? {
+              ...r,
+              status: "error",
+              statusCode: 499,
+              statusText: "Stopped",
+              isTimeout: false,
+              error: "Stopped by user",
+            }
+          : r
+      )
+    );
+  };
+
   const runSequential = async (initialResults: ModelResult[]) => {
     for (let i = 0; i < initialResults.length; i++) {
+      if (isCancelledRef.current) break;
       await processModel(initialResults[i].id, initialResults[i].modelName);
     }
   };
@@ -1202,12 +1242,12 @@ export default function App() {
 
     return new Promise<void>((resolve) => {
       const next = async () => {
-        if (queue.length === 0 && active.size === 0) {
+        if ((queue.length === 0 || isCancelledRef.current) && active.size === 0) {
           resolve();
           return;
         }
 
-        while (queue.length > 0 && active.size < limit) {
+        while (!isCancelledRef.current && queue.length > 0 && active.size < limit) {
           const item = queue.shift()!;
           active.add(item.id);
           
@@ -1229,6 +1269,8 @@ export default function App() {
     const targets = results.filter((r) => r.status === status);
     if (targets.length === 0 || isGenerating) return;
 
+    isCancelledRef.current = false;
+    activeControllersRef.current.clear();
     setIsGenerating(true);
     setResults((prev) =>
       prev.map((r) =>
@@ -1242,7 +1284,7 @@ export default function App() {
       if (isParallel) {
         const queue = [...targets];
         const runWorker = async () => {
-          while (queue.length > 0) {
+          while (queue.length > 0 && !isCancelledRef.current) {
             const item = queue.shift();
             if (!item) break;
             await processModel(item.id, item.modelName);
@@ -1255,6 +1297,7 @@ export default function App() {
         await Promise.all(workers);
       } else {
         for (const item of targets) {
+          if (isCancelledRef.current) break;
           await processModel(item.id, item.modelName);
         }
       }
@@ -1290,6 +1333,8 @@ export default function App() {
   };
 
   const processModel = async (id: string, modelName: string) => {
+    if (isCancelledRef.current) return;
+
     const queueMs = sessionStartTimeRef.current > 0 
       ? Math.max(0, performance.now() - sessionStartTimeRef.current) 
       : 0;
@@ -1302,6 +1347,7 @@ export default function App() {
     let statusCode = 200;
     let statusText = "OK";
     const controller = new AbortController();
+    activeControllersRef.current.add(controller);
     const timeoutTimer = setTimeout(() => {
       controller.abort(new Error(`Client request timed out after ${timeoutSeconds}s`));
     }, timeoutSeconds * 1000);
@@ -1618,17 +1664,25 @@ export default function App() {
       }
     } catch (err: any) {
       const durationMs = Math.max(1, performance.now() - fetchStartTime);
-      const isTimeout = 
-        Boolean(err?.isTimeout) ||
-        statusCode === 504 ||
-        (statusCode === 500 && (
-          durationMs >= 45000 ||
-          (err?.message && String(err.message).toLowerCase().includes("timeout"))
-        )) ||
-        (err?.name === "AbortError") ||
-        (err?.message && String(err.message).toLowerCase().includes("timed out"));
+      const isUserStop =
+        isCancelledRef.current ||
+        (err?.message && String(err.message).toLowerCase().includes("stopped by user"));
 
-      const errorMessage = err?.message || (typeof err === "string" ? err : "Unknown error");
+      const isTimeout =
+        !isUserStop && (
+          Boolean(err?.isTimeout) ||
+          statusCode === 504 ||
+          (statusCode === 500 && (
+            durationMs >= 45000 ||
+            (err?.message && String(err.message).toLowerCase().includes("timeout"))
+          )) ||
+          (err?.name === "AbortError") ||
+          (err?.message && String(err.message).toLowerCase().includes("timed out"))
+        );
+
+      const errorMessage = isUserStop
+        ? "Stopped by user"
+        : (err?.message || (typeof err === "string" ? err : "Unknown error"));
 
       setResults((prev) =>
         prev.map((r) =>
@@ -1636,8 +1690,8 @@ export default function App() {
             ? {
                 ...r,
                 status: "error",
-                statusCode: statusCode !== 200 ? statusCode : 500,
-                statusText: statusText !== "OK" ? statusText : "Error",
+                statusCode: isUserStop ? 499 : (statusCode !== 200 ? statusCode : 500),
+                statusText: isUserStop ? "Stopped" : (statusText !== "OK" ? statusText : "Error"),
                 startTimeOffsetMs: queueMs,
                 isTimeout,
                 rawErrorDetails: err?.rawDetails,
@@ -1658,6 +1712,7 @@ export default function App() {
         )
       );
     } finally {
+      activeControllersRef.current.delete(controller);
       clearTimeout(timeoutTimer);
     }
   };
@@ -1845,6 +1900,19 @@ export default function App() {
               ) : (
                 <Play className="w-4 h-4 fill-white" />
               )}
+            </button>
+
+            {/* Stop Benchmark Red Icon Button */}
+            <button
+              type="button"
+              onClick={stopGeneration}
+              disabled={!isGenerating}
+              data-testid="header-stop-btn"
+              aria-label="Stop generation"
+              title="Stop generation"
+              className="flex items-center justify-center p-2 bg-red-600 hover:bg-red-700 disabled:bg-red-500/40 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-md shadow-red-200/60 dark:shadow-red-950/40"
+            >
+              <Square className="w-4 h-4 fill-white" />
             </button>
 
             {/* Documentation & Reference Modal button */}
@@ -3245,9 +3313,21 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={stopGeneration}
+            disabled={!isGenerating}
+            data-testid="sidebar-stop-btn"
+            aria-label="Stop"
+            title="Stop generation"
+            className="bg-red-600 hover:bg-red-700 disabled:bg-red-500/45 disabled:text-white/80 disabled:cursor-not-allowed text-white font-bold py-2.5 px-3.5 rounded-xl shadow-md shadow-red-200/60 dark:shadow-red-950/40 transition-all flex items-center justify-center gap-1.5 cursor-pointer text-xs sm:text-sm shrink-0"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+            <span>Stop</span>
+          </button>
+          <button
+            type="button"
             onClick={clearResults}
             data-testid="sidebar-clear-results-btn"
-            className="p-2.5 bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-400 hover:text-red-500 hover:border-red-100 dark:hover:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all rounded-xl cursor-pointer"
+            className="p-2.5 bg-white dark:bg-[#161c28] border border-gray-200 dark:border-gray-700 text-gray-400 hover:text-red-500 hover:border-red-100 dark:hover:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all rounded-xl cursor-pointer shrink-0"
             title="Clear Results"
             aria-label="Clear Results"
           >
@@ -3306,20 +3386,21 @@ export default function App() {
                     </button>
                     <button 
                       type="button"
-                      onClick={() => historyFileInputRef.current?.click()}
+                      onClick={() => setIsImportModalOpen(true)}
                       className="flex items-center justify-center gap-1.5 py-1.5 px-2 bg-gray-50 dark:bg-[#161c28] hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:border-indigo-200 dark:hover:border-indigo-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all cursor-pointer"
-                      title="Browse JSON history file to import"
+                      title="Open import history dialog"
                       data-testid="import-json-btn"
                     >
                       <Upload className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                       <span>Import</span>
                     </button>
                     <input 
+                      id="history-file-input"
                       ref={historyFileInputRef} 
                       type="file" 
                       accept=".json,application/json" 
                       onChange={onFileInputChange} 
-                      className="hidden" 
+                      className="sr-only" 
                       data-testid="history-file-input" 
                     />
                   </div>
@@ -3329,8 +3410,7 @@ export default function App() {
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
                     onDrop={handleDrop}
-                    onClick={() => historyFileInputRef.current?.click()}
-                    className={`mb-2.5 border-2 border-dashed rounded-xl p-2.5 text-center cursor-pointer transition-all ${
+                    className={`mb-2.5 border-2 border-dashed rounded-xl text-center transition-all ${
                       isDraggingOver 
                         ? 'border-indigo-500 bg-indigo-50/90 dark:bg-indigo-950/60 scale-[1.01]' 
                         : 'border-gray-200 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-600 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/20 bg-gray-50/50 dark:bg-[#0b0f17]/50'
@@ -3338,7 +3418,10 @@ export default function App() {
                     title="Click or drag and drop a JSON file to import"
                     data-testid="history-dropbox"
                   >
-                    <div className="flex flex-col items-center justify-center gap-1 pointer-events-none">
+                    <label
+                      htmlFor="history-file-input"
+                      className="flex flex-col items-center justify-center gap-1 p-2.5 cursor-pointer"
+                    >
                       <div className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
                         isDraggingOver ? 'bg-indigo-600 text-white' : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
                       }`}>
@@ -3348,7 +3431,7 @@ export default function App() {
                         {isDraggingOver ? "Drop JSON history file here" : "Drag & drop history JSON, or click to browse"}
                       </p>
                       <span className="text-[10px] text-gray-400 dark:text-gray-500 font-medium">Supports exported history sessions or run benchmarks</span>
-                    </div>
+                    </label>
                   </div>
 
                   {/* Import Notification Banner */}
@@ -4296,10 +4379,10 @@ export default function App() {
                                   );
                                 }
 
-                                // Formatted default
+                                // Formatted default (Markdown rendered)
                                 return (
-                                  <div className="text-sm text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-wrap font-medium">
-                                    {rawText}
+                                  <div data-testid={`formatted-markdown-${result.id}`}>
+                                    <MarkdownRenderer content={rawText} />
                                   </div>
                                 );
                               })()}
@@ -4805,6 +4888,14 @@ export default function App() {
         setSystemPromptTargetModels={setSystemPromptTargetModels}
         configuredModels={configuredModels}
         toggleSystemPromptModel={toggleSystemPromptModel}
+      />
+
+      {/* Import History & Configuration Dialog */}
+      <ImportHistoryModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        onFileSelected={handleFileUpload}
+        onJsonTextSubmit={handleProcessImportedText}
       />
     </div>
   );

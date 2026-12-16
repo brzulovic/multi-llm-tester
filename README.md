@@ -6,50 +6,39 @@ A developer-first, high-precision benchmarking and comparison suite for Large La
 
 ## 🚀 Key Capabilities
 
-### 1. Multi-Model Execution & Real-Time Benchmarking
+### 1. Multi-Model Execution, Live Cancellation & Real-Time Benchmarking
 - **Sequential or Parallel Dispatch**: Test multiple models consecutively or run concurrent queries with configurable parallel worker limits (1–10 threads).
+- **Always-Visible Action Bar with Red Stop Control**: Sticky **Generate**, red **Stop**, and **Clear Results** bar placed outside the Prompt card so execution and cancellation stay reachable even when panels are collapsed or scrolled. Clicking **Stop** immediately cancels active `fetch`/SSE streams via `AbortController`.
 - **Server-Sent Events (SSE) Streaming**: Low-latency token streaming that prevents 50-second idle gateway disconnects while measuring true Time-To-First-Byte (TTFB) and real-time generation velocity (tokens/sec).
+- **Compact Single-Line Execution Strip**: Parallel Mode, Stream Tokens (SSE), Request Timeout, and Supabase Sync fit on a single compact row with hover detail/preset popovers.
 - **Fastest Model Anchor & Highlight**: One-click navigation to the fastest responding model in any run.
 
-### 2. Custom System Prompt Injection
-- **Model-Specific Targeting**: Inject custom system directives (e.g., expert persona, structured JSON schemas, concise guidelines) into the payload for select models or globally across all models.
-- **Preset System Personas**: Quick-select options for "Concise Expert", "Deep Analyst", and "Code Architect".
-- **Visual Status Badges**: Visual indicators on cards, waterfall rows, and XY graphs indicating whether a custom system prompt was injected.
+### 2. Rich Formatted Markdown Output & Multi-Mode Result Viewer
+- **Formatted (Markdown)**: Renders headings, bold/italic/strikethrough, inline code, fenced code blocks with copy button, GFM tables, nested/task lists, blockquotes, and sanitized links cleanly in all themes.
+- **Raw & `.MD` Source**: Inspect exact raw text or Markdown source syntax.
+- **HTML Live Preview & Audio Player**: Sandboxed iframe preview for HTML snippets and native audio player with download for TTS endpoints.
 
-### 3. Interactive XY Capability & Benchmark Graph
-- **Dynamic Axis Metrics**: Plot any model benchmark pairing—Latency (ms/s), Generation Speed (tok/s), Total Tokens, Completion Tokens, or TTFB.
-- **Mouseover Capabilities Card**: Hover over any model node on the chart to inspect:
-  - Context window size (e.g., 128K, 200K, 1M, 2M tokens)
-  - Supported modalities (Text, Vision, Audio, Code)
-  - Parameter size and architecture (e.g., 70B Parameters, Mixture of Experts, Dense Transformer)
-  - Specializations (Chain-of-Thought Reasoning, Olympiad Math, Software Engineering)
-  - Real-time run metrics (Duration, Speed, Tokens, TTFB, Injected System Prompt)
+### 3. Custom System Prompt Injection & Web Search Grounding
+- **Web Search & Grounding**: Toggleable web search mode (`Off`, `Google Grounding`, `DuckDuckGo`, `Tavily AI`) alongside 5 dedicated Internet & Web Search prompt presets.
+- **Model-Specific Targeting**: Inject custom system directives into the payload for select models or globally across all models, with quick personas ("Concise Expert", "Deep Analyst", "Code Architect").
 
-### 4. Chrome DevTools-Grade Network Waterfall
-- **Sub-Millisecond Timing Breakdown**:
-  - **Queueing / Stagger Delay**: Wait time before dispatch.
-  - **Request Sent**: Payload serialization and HTTP transmission.
-  - **Waiting (TTFB)**: Time To First Byte from the inference engine.
-  - **Content Download**: SSE stream reception and output rendering.
-- **Sortable Columns**: Sort by Name, State (HTTP status), Time (Latency), Speed (tokens/s), or Tokens count.
-- **State Filter Dropdown**: Instantly filter models by state (`All`, `Success`, `Failed`, `Pending`, `Idle`).
+### 4. Interactive XY Capability & Benchmark Graph
+- **Dynamic Axis Metrics**: Plot Latency, Generation Speed (tok/s), Total Tokens, Completion Tokens, or TTFB.
+- **Mouseover Capabilities Card**: Inspect context window size, modalities, parameter counts, specializations, and run telemetry.
 
-### 5. Token-Level Model Comparison & Diff Viewer
-- Side-by-side or inline comparison of outputs from any two models.
-- Word and token-level diff highlighting (insertions, deletions, modifications).
-- Similarity score calculation and vocabulary divergence statistics.
+### 5. Chrome DevTools-Grade Network Waterfall & Single-Line Results Toolbar
+- **Compact Toolbar**: Single-line `Results [X Models]` bar with rollover popovers for View Mode (`Split`, `Network`, `Cards`, `Compare`, `Graph`), Status Filter, Sorting, Bulk Retry, and Status Legend.
+- **Sub-Millisecond Timing Breakdown**: Queueing, Request Sent, Waiting (TTFB), and Content Download waterfall bars.
 
-### 6. Themes & Accessibility
-- Complete multi-theme engine supporting:
-  - **Light**: Crisp, high-contrast daylight theme.
-  - **Dark**: Deep navy and dark slate `#0b0f17` theme optimized for dark mode.
-  - **Sepia Dark**: Warm, low-strain night palette.
-  - **Sepia Light**: Editorial paper aesthetic.
-  - **Greenish Sepia**: Soothing forest-paper tone.
+### 6. Token-Level Model Comparison & Diff Viewer
+- Side-by-side or inline comparison of outputs from any two models with word/token diff highlighting and similarity scores.
 
-### 7. Supabase & History Persistence
+### 7. Themes & Accessibility
+- Multi-theme engine supporting **Light**, **Dark**, **Sepia Dark**, **Sepia Light**, and **Greenish Sepia**.
+
+### 8. Supabase Cloud Sync & History Import/Export
 - Automatic or manual cloud sync to PostgreSQL via Supabase.
-- Full offline history export and import via JSON / CSV files.
+- Dedicated **Import Dialog** supporting file upload, drag-and-drop `.json`, and direct JSON pasting to restore history sessions, endpoints, and headers, plus one-click JSON and CSV exports.
 
 ---
 
@@ -64,27 +53,23 @@ Configure your proxy base URL in the **Configuration** panel:
 
 Choose your endpoint format:
 - `OpenAI Chat (/v1/chat/completions)` (Recommended)
+- `OpenAI Responses (/v1/responses)`
 - `OpenAI Legacy Completions (/v1/completions)`
-- `Custom Endpoint Path`
+- `Anthropic Messages (/v1/messages)` / `Embeddings` / `Audio TTS` / `Custom`
 
-### 2. Custom Headers & Authentication
-Add required authorization headers (one per line) in the Custom Headers area:
-```http
-Authorization: Bearer YOUR_API_KEY
-x-litellm-api-key: Bearer sk-1234
-X-Custom-Routing: true
-```
+### 2. Custom Headers & `LITELLM_PROXY_API_KEY`
+Manage headers via the **Header Table** editor or raw multiline editor (`Key: Value`, one per line):
+- Supports environment variable `LITELLM_PROXY_API_KEY` (server/Vite config) with one-click **Verify** to prepend `x-litellm-api-key: Bearer <key>` cleanly without committing hardcoded secrets.
 
 ### 3. Model List Selection
-Enter model names (one per line) or use **Fetch Models** to query `/v1/models` from your gateway.
-You can sort models alphabetically (A-Z, Z-A) or shuffle them into random execution order.
+Enter model names (one per line) or click **Fetch Models** to query `/v1/models` and filter/select models using multi-token search and selection status filters.
 
 ---
 
 ## 🧪 Prompt Presets
-Includes test prompts for standard evaluations:
-- **Classic Prompts**: Capabilities inquiry, Python Fibonacci with unit tests, Logic riddles, Creative storytelling.
-- **Nerdy Kings Test Battery**: 15 battle-tested prompts evaluating reasoning, edge-case math, code generation, ethics, and multi-turn instruction following.
+- **Internet & Web Search Presets (5)**: Live news, real-time fact verification, tech release tracking, market comparison, and citation synthesis.
+- **Nerdy Kings Test Battery (18)**: Reasoning, edge-case math, code generation, ethics, and instruction following.
+- **Classic Benchmarks & HTML Games**: Standard capability checks and single-file playable HTML generators.
 
 ---
 

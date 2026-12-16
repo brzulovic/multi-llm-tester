@@ -1,6 +1,6 @@
 # LLM Multi-Tester API & Protocol Reference
 
-This document details the REST API endpoints, JSON payload structures, Server-Sent Events (SSE) streaming protocols, and metrics schemas utilized by the LLM Multi-Tester workbench.
+This document details the REST API endpoints, JSON payload structures, Server-Sent Events (SSE) streaming protocols, request cancellation, and metrics schemas utilized by the LLM Multi-Tester workbench.
 
 ---
 
@@ -8,9 +8,12 @@ This document details the REST API endpoints, JSON payload structures, Server-Se
 
 | Endpoint | Method | Description |
 | :--- | :---: | :--- |
-| `/v1/chat/completions` | `POST` | Primary conversational inference endpoint supporting messages, streaming, and usage metrics. |
+| `/v1/chat/completions` | `POST` | Primary conversational inference endpoint supporting messages, streaming, web search options, and usage metrics. |
+| `/v1/responses` | `POST` | OpenAI Responses API endpoint format. |
 | `/v1/models` | `GET` | Discovery endpoint returning available models from the target proxy or engine. |
 | `/v1/completions` | `POST` | Legacy text completion endpoint for older generation models. |
+| `/v1/embeddings` | `POST` | Vector embeddings endpoint. |
+| `/v1/audio/speech` | `POST` | Text-to-Speech binary audio generation endpoint. |
 
 ---
 
@@ -22,7 +25,7 @@ Content-Type: application/json
 X-Request-Timeout: 300
 Request-Timeout: 300
 Authorization: Bearer <API_KEY> (Optional / Gateway dependent)
-x-litellm-api-key: Bearer <KEY> (Optional / LiteLLM proxy)
+x-litellm-api-key: Bearer <LITELLM_PROXY_API_KEY> (Optional / Prepended via Verify when env LITELLM_PROXY_API_KEY is set)
 ```
 
 ### Request Body Schema
@@ -44,21 +47,31 @@ x-litellm-api-key: Bearer <KEY> (Optional / LiteLLM proxy)
     "include_usage": true
   },
   "timeout": 300,
-  "request_timeout": 300
+  "request_timeout": 300,
+  "web_search": true,
+  "search_provider": "grounding",
+  "grounding": true
 }
 ```
 
 ### Parameter Definitions
-- **`model`** *(string, required)*: Identifier of the target model (e.g. `gpt-4o`, `claude-3-5-sonnet`, `deepseek-r1`, `myGemma3`).
+- **`model`** *(string, required)*: Identifier of the target model (e.g. `gpt-4o`, `claude-3-5-sonnet`, `deepseek-r1`, `free`).
 - **`messages`** *(array, required)*: Array of message objects with `role` (`system`, `user`, or `assistant`) and `content` *(string)*.
   - When **Custom System Prompt** is enabled for this model, a `{ "role": "system", "content": "..." }` message is prepended to the array.
 - **`stream`** *(boolean, optional, default: `true`)*: When enabled, response is delivered incrementally via Server-Sent Events (SSE).
 - **`stream_options.include_usage`** *(boolean, optional)*: Instructs the engine to include token consumption statistics in the final SSE chunk.
-- **`timeout` / `request_timeout`** *(number, optional)*: Timeout window in seconds sent to LiteLLM/vLLM proxies to prevent prematue gateway aborts.
+- **`timeout` / `request_timeout`** *(number, optional)*: Timeout window in seconds sent to LiteLLM/vLLM proxies to prevent premature gateway aborts.
+- **`web_search` / `search_provider` / `grounding`** *(optional)*: Included when Web Search mode (`grounding`, `duckduckgo`, `tavily`) is enabled in the Prompt toolbar.
 
 ---
 
-## ⚡ 3. Server-Sent Events (SSE) Protocol
+## 🛑 3. Request Cancellation (`AbortController`)
+- Each active model request attaches its own `AbortController.signal` to `fetch()`.
+- Clicking the red **Stop** button invokes `stopGeneration()`, which aborts all active controllers with `"Stopped by user"`, halts sequential/parallel dispatch queues, and marks unfinished models with `status: "error"`, `statusCode: 499`, `statusText: "Stopped"`, `isTimeout: false`.
+
+---
+
+## ⚡ 4. Server-Sent Events (SSE) Protocol
 
 When `stream: true`, the gateway emits chunked text events:
 
@@ -81,7 +94,7 @@ data: [DONE]
 
 ---
 
-## 🔍 4. GET `/v1/models` Response Schema
+## 🔍 5. GET `/v1/models` Response Schema
 
 ```json
 {
@@ -103,11 +116,11 @@ data: [DONE]
 }
 ```
 
-The app parses `data[*].id` to populate the model picker and validation lists.
+The app deduplicates and parses `data[*].id` to populate the searchable model selector modal.
 
 ---
 
-## ⏱️ 5. Network Timing & Metrics Schema
+## ⏱️ 6. Network Timing & Metrics Schema
 
 Each model benchmark execution computes timing telemetry structured as:
 
@@ -127,7 +140,7 @@ export interface NetworkTimingMetrics {
 
 ---
 
-## 💾 6. Supabase Persistence Schema
+## 💾 7. Supabase Persistence Schema
 
 When synced to Supabase PostgreSQL, benchmark runs and results map to:
 
